@@ -5,6 +5,27 @@ source of truth: `scripts/release.sh` writes each entry here, commits it, tags t
 commit, and publishes the same text as the GitHub Release. The running binary embeds
 this file, so the in-app release notes always match the build you are on.
 
+## v0.0.54 — 2026-10-18
+
+This release fixes encodes that failed or mangled files with embedded cover art or unusual extra streams.
+
+### What's Changed
+
+#### Fixes
+- **Cover art is kept.** Files with embedded poster or thumbnail images used to have that image re-encoded as if it were video. That could fail the encode or break the artwork. Now only the actual video stream is re-encoded and cover art is copied over unchanged.
+- **Unreadable streams no longer fail the whole encode.** Some files carry streams that ffmpeg can't identify, such as odd data or timecode tracks. These are now dropped, so the rest of the file still encodes.
+- **The video stream is picked correctly.** Checking the finished file now looks at the real video stream instead of a cover image, so the resolution, duration and codec checks are accurate.
+
+#### Improvements
+- **All other streams are copied.** Data and attachment streams are now copied along with audio and subtitles, instead of only audio and subtitles.
+- **Clearer error messages.** Encoder info and warning lines, plus ffmpeg's generic shutdown messages, are filtered out of failure reasons. The first real error is always kept, so the Queue history shows what actually went wrong.
+
+### Docker
+
+```
+docker pull ghcr.io/ReeceRose/reclaim:0.0.54
+```
+
 ## v0.0.53 — 2026-10-11
 
 This release lets you retry and clear failed encodes in bulk from the Queue history tab, and makes failure messages say what went wrong.

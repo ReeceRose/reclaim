@@ -2,9 +2,12 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -459,6 +462,62 @@ func TestReconcilePostSwapCommit(t *testing.T) {
 	f, _ := st.Media.GetByID(ctx, id)
 	if !f.IsEfficientCodec {
 		t.Fatal("media row not updated after reconcile")
+	}
+}
+
+func TestProcessJobPassesSourceStreamLayoutToEncoder(t *testing.T) {
+	st := newStore(t)
+	dir := t.TempDir()
+	src := filepath.Join(dir, "episode.mkv")
+	job := seedRunningJob(t, st, src, "original-bytes")
+
+	var gotOpts ffmpeg.Options
+	encode := func(_ context.Context, opts ffmpeg.Options, _ ffmpeg.ProgressFunc) error {
+		gotOpts = opts
+		return os.WriteFile(opts.OutputPath, []byte("hevc"), 0o644)
+	}
+	inspect := func(context.Context, string) (*ffprobe.Inspection, error) {
+		return &ffprobe.Inspection{VideoCodec: "hevc",
+			DurationSeconds: 10, Width: 1920, Height: 1080,
+			VideoStreams: 2, AudioStreams: 1, PrimaryVideo: 1, Uncopyable: []int{3},
+		}, nil
+	}
+	w := New(st, fakeWindow{start: 0, end: 0}, &fakeHub{}, []string{dir},
+		WithEncodeFunc(encode), WithInspectFunc(inspect))
+	w.processJob(context.Background(), job)
+
+	if got, _ := st.Jobs.GetByID(context.Background(), job.ID); got.Status != "completed" {
+		t.Fatalf("status = %q, want completed (err=%v)", got.Status, deref(got.ErrorMessage))
+	}
+	if gotOpts.VideoStream != 1 || !slices.Equal(gotOpts.DropStreams, []int{3}) {
+		t.Errorf("video stream = %d, drop = %v; want 1, [3]", gotOpts.VideoStream, gotOpts.DropStreams)
+	}
+}
+
+func TestProcessJobFailsWhenSourceCannotBeProbed(t *testing.T) {
+	st := newStore(t)
+	dir := t.TempDir()
+	src := filepath.Join(dir, "episode.mkv")
+	job := seedRunningJob(t, st, src, "original-bytes")
+
+	encoded := false
+	encode := func(context.Context, ffmpeg.Options, ffmpeg.ProgressFunc) error {
+		encoded = true
+		return nil
+	}
+	inspect := func(context.Context, string) (*ffprobe.Inspection, error) {
+		return nil, errors.New("no streams found")
+	}
+	w := New(st, fakeWindow{start: 0, end: 0}, &fakeHub{}, []string{dir},
+		WithEncodeFunc(encode), WithInspectFunc(inspect))
+	w.processJob(context.Background(), job)
+
+	got, _ := st.Jobs.GetByID(context.Background(), job.ID)
+	if got.Status != "failed" || !strings.Contains(deref(got.ErrorMessage), "probe source") {
+		t.Errorf("status = %q, err = %q; want failed with probe source error", got.Status, deref(got.ErrorMessage))
+	}
+	if encoded {
+		t.Error("encode should not run when the source cannot be probed")
 	}
 }
 

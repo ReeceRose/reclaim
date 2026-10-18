@@ -1,7 +1,9 @@
 package ffprobe
 
 import (
+	"encoding/json"
 	"os"
+	"slices"
 	"testing"
 )
 
@@ -193,5 +195,34 @@ func assertPtrInt(t *testing.T, field string, got, want *int) {
 	}
 	if *got != *want {
 		t.Errorf("%s = %d, want %d", field, *got, *want)
+	}
+}
+
+func TestInspectionSkipsCoverArtAndUncopyableStreams(t *testing.T) {
+	data := []byte(`{
+		"format": {"duration": "60.0"},
+		"streams": [
+			{"index": 0, "codec_type": "video", "codec_name": "mjpeg", "width": 600, "height": 600, "disposition": {"attached_pic": 1}},
+			{"index": 1, "codec_type": "video", "codec_name": "h264", "width": 1920, "height": 1080},
+			{"index": 2, "codec_type": "audio", "codec_name": "aac"},
+			{"index": 3, "codec_type": "subtitle", "codec_name": "unknown"},
+			{"index": 4, "codec_type": "subtitle", "codec_name": "subrip"},
+			{"index": 5, "codec_type": "data"},
+			{"index": 6, "codec_type": "attachment"}
+		]
+	}`)
+	var raw probeOutput
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	got := inspection(&raw)
+	if got.VideoCodec != "h264" || got.Width != 1920 || got.Height != 1080 || got.PrimaryVideo != 1 {
+		t.Errorf("primary video = %s %dx%d at %d, want h264 1920x1080 at 1", got.VideoCodec, got.Width, got.Height, got.PrimaryVideo)
+	}
+	if got.VideoStreams != 2 || got.AudioStreams != 1 || got.SubtitleStreams != 1 {
+		t.Errorf("counts = %dv %da %ds, want 2v 1a 1s", got.VideoStreams, got.AudioStreams, got.SubtitleStreams)
+	}
+	if !slices.Equal(got.Uncopyable, []int{3, 5}) {
+		t.Errorf("uncopyable = %v, want [3 5]", got.Uncopyable)
 	}
 }

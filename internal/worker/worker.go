@@ -243,6 +243,12 @@ func (w *Worker) processJob(ctx context.Context, job *store.TranscodeJob) {
 		}
 	}
 
+	srcInsp, err := w.inspect(ctx, file.Path)
+	if err != nil {
+		w.failJob(ctx, job.ID, "probe source: "+err.Error(), nil)
+		return
+	}
+
 	tmpPath := tempPathFor(file.Path, ext)
 	if err := w.store.Jobs.SetOutputPath(ctx, job.ID, tmpPath); err != nil {
 		slog.Error("worker: set output path", "job", job.ID, "err", err)
@@ -280,6 +286,8 @@ func (w *Worker) processJob(ctx context.Context, job *store.TranscodeJob) {
 		Preset:          profile.Preset,
 		ExtraArgs:       extra,
 		Format:          muxer,
+		VideoStream:     srcInsp.PrimaryVideo,
+		DropStreams:     srcInsp.Uncopyable,
 		DurationSeconds: duration,
 	}, func(pct float64) {
 		// One decimal place is plenty for a progress bar and keeps the WS payload

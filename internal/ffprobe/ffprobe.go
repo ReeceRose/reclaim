@@ -62,7 +62,7 @@ func Probe(ctx context.Context, path string) (*Result, error) {
 // type, canonical dimensions, and duration. Distinct from Result, which maps
 // the primary streams into media_files columns.
 type Inspection struct {
-	// VideoCodec is the codec_name of the first video stream, which
+	// VideoCodec is the codec_name of the primary video stream, which
 	// verification compares against the profile's target codec.
 	VideoCodec      string
 	DurationSeconds float64
@@ -71,6 +71,8 @@ type Inspection struct {
 	VideoStreams    int
 	AudioStreams    int
 	SubtitleStreams int
+	PrimaryVideo    int
+	Uncopyable      []int
 }
 
 // Inspect runs ffprobe for verification purposes and returns per-type stream
@@ -98,39 +100,44 @@ func Inspect(ctx context.Context, path string) (*Inspection, error) {
 		return nil, &ProbeError{Path: path, Msg: fmt.Sprintf("parse JSON: %v", jerr)}
 	}
 
+	if len(raw.Streams) == 0 {
+		return nil, &ProbeError{Path: path, Msg: "no streams found"}
+	}
+	return inspection(&raw), nil
+}
+
+func inspection(raw *probeOutput) *Inspection {
 	insp := &Inspection{}
 	if d := parsePositiveFloat(raw.Format.Duration); d != nil {
 		insp.DurationSeconds = *d
 	}
+	primary := -1
 	for _, s := range raw.Streams {
+		if s.CodecType != "attachment" && (s.CodecName == "" || s.CodecName == "unknown") {
+			insp.Uncopyable = append(insp.Uncopyable, s.Index)
+			continue
+		}
 		switch s.CodecType {
 		case "video":
-			insp.VideoStreams++
-			if insp.VideoCodec == "" {
+			if primary < 0 && s.Disposition.AttachedPic == 0 {
+				primary = insp.VideoStreams
 				insp.VideoCodec = strings.ToLower(s.CodecName)
-			}
-			if insp.Width == 0 && s.Width > 0 {
-				insp.Width = s.Width
-			}
-			if insp.Height == 0 && s.Height > 0 {
-				insp.Height = s.Height
-			}
-			if insp.DurationSeconds == 0 {
-				if d := parsePositiveFloat(s.Duration); d != nil {
-					insp.DurationSeconds = *d
+				insp.Width, insp.Height = s.Width, s.Height
+				if insp.DurationSeconds == 0 {
+					if d := parsePositiveFloat(s.Duration); d != nil {
+						insp.DurationSeconds = *d
+					}
 				}
 			}
+			insp.VideoStreams++
 		case "audio":
 			insp.AudioStreams++
 		case "subtitle":
 			insp.SubtitleStreams++
 		}
 	}
-
-	if len(raw.Streams) == 0 {
-		return nil, &ProbeError{Path: path, Msg: "no streams found"}
-	}
-	return insp, nil
+	insp.PrimaryVideo = max(primary, 0)
+	return insp
 }
 
 // parse unmarshals raw ffprobe JSON and maps it to a Result.
@@ -166,6 +173,10 @@ type probeStream struct {
 	Duration  string `json:"duration"`
 	BitRate   string `json:"bit_rate"`
 	Channels  int    `json:"channels"`
+
+	Disposition struct {
+		AttachedPic int `json:"attached_pic"`
+	} `json:"disposition"`
 }
 
 // --- Mapping ---------------------------------------------------------------

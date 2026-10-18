@@ -1,10 +1,14 @@
 package ffmpeg
 
 import (
+	"context"
 	"math"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"reclaim/internal/ffprobe"
 )
 
 func TestEncodeArgsMapsAllInputStreams(t *testing.T) {
@@ -27,6 +31,68 @@ func TestEncodeArgsMapsAllInputStreams(t *testing.T) {
 	}
 }
 
+func TestEncodeArgsCopiesAllButPrimaryVideo(t *testing.T) {
+	args := encodeArgs(Options{
+		InputPath:   "in.mp4",
+		OutputPath:  "out.mp4",
+		CRF:         22,
+		Preset:      "medium",
+		VideoStream: 1,
+		DropStreams: []int{2, 4},
+	})
+	joined := strings.Join(args, " ")
+	for _, want := range []string{"-map 0 -map -0:2 -map -0:4", "-c copy -c:v:1 libx265"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("encode args missing %q: %q", want, joined)
+		}
+	}
+}
+
+func TestEncodeKeepsCoverArtAndDropsUnknownStreams(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not on PATH")
+	}
+	dir := t.TempDir()
+	cover := filepath.Join(dir, "cover.jpg")
+	base := filepath.Join(dir, "base.mp4")
+	src := filepath.Join(dir, "src.mp4")
+	gens := [][]string{
+		{"-f", "lavfi", "-i", "testsrc=size=64x64", "-frames:v", "1", cover},
+		{"-f", "lavfi", "-i", "testsrc=duration=1:size=128x96:rate=10",
+			"-f", "lavfi", "-i", "sine=duration=1", "-c:v", "libx264", "-c:a", "aac", "-shortest", base},
+		{"-i", base, "-i", cover, "-map", "0", "-map", "1", "-c", "copy", "-disposition:v:1", "attached_pic", src},
+	}
+	for _, g := range gens {
+		if out, err := exec.Command("ffmpeg", append([]string{"-y", "-v", "error"}, g...)...).CombinedOutput(); err != nil {
+			t.Skipf("could not generate fixture (%v): %s", err, out)
+		}
+	}
+
+	ctx := context.Background()
+	insp, err := ffprobe.Inspect(ctx, src)
+	if err != nil {
+		t.Fatalf("inspect source: %v", err)
+	}
+	out := filepath.Join(dir, "out.mp4")
+	err = Encode(ctx, Options{
+		InputPath: src, OutputPath: out, Encoder: "libx265", CRF: 30, Preset: "ultrafast",
+		VideoStream: insp.PrimaryVideo, DropStreams: insp.Uncopyable,
+	}, nil)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	got, err := ffprobe.Inspect(ctx, out)
+	if err != nil {
+		t.Fatalf("inspect output: %v", err)
+	}
+	if insp.VideoStreams != 2 {
+		t.Fatalf("fixture has %d video streams, want primary + cover art", insp.VideoStreams)
+	}
+	if got.VideoCodec != "hevc" || got.VideoStreams != insp.VideoStreams || got.AudioStreams != insp.AudioStreams {
+		t.Errorf("output = %+v, source = %+v", got, insp)
+	}
+}
+
 func TestEncodeArgsUsesProfileEncoder(t *testing.T) {
 	tests := map[string]string{
 		"":          "libx265",
@@ -41,7 +107,7 @@ func TestEncodeArgsUsesProfileEncoder(t *testing.T) {
 			CRF:        30,
 			Preset:     "6",
 		})
-		i := indexOf(args, "-c:v")
+		i := indexOf(args, "-c:v:0")
 		if i < 0 || args[i+1] != want {
 			t.Errorf("encoder %q: -c:v = %v, want %q", encoder, args, want)
 		}
@@ -144,7 +210,8 @@ func TestFailureMessage(t *testing.T) {
 		{"drops generic trailer", "[matroska @ 0x1] Invalid data\nConversion failed!\n", "[matroska @ 0x1] Invalid data (exit status 234)"},
 		{"keeps only trailer", "Conversion failed!\n", "exit status 234"},
 		{"collapses repeats", "a\na\nb\n", "a; b (exit status 234)"},
-		{"bounds lines", "1\n2\n3\n4\n5\n6\n", "3; 4; 5; 6 (exit status 234)"},
+		{"keeps first and last lines", "1\n2\n3\n4\n5\n6\n", "1; 4; 5; 6 (exit status 234)"},
+		{"drops noise", "x265 [warning]: Source height < 720p\n[mp4 @ 0x1] Could not find tag for codec hevc in stream #2\n[vf#0:0 @ 0x2] Task finished with error code: -22 (Invalid argument)\n", "[mp4 @ 0x1] Could not find tag for codec hevc in stream #2 (exit status 234)"},
 	}
 	for _, c := range cases {
 		if got := failureMessage(c.stderr, exit); got != c.want {

@@ -32,7 +32,9 @@ type Options struct {
 	ExtraArgs []string
 	// Format forces the output muxer (-f) where the output's extension would
 	// otherwise pick the wrong one. Empty lets ffmpeg infer it.
-	Format string
+	Format      string
+	VideoStream int
+	DropStreams []int
 	// DurationSeconds is the known source duration from the probe, used to turn
 	// ffmpeg's out_time into a percent. Zero means "unknown" → no percent emitted.
 	DurationSeconds float64
@@ -64,12 +66,16 @@ func encodeArgs(opts Options) []string {
 		"-v", "error",
 		"-i", opts.InputPath,
 		"-map", "0",
-		"-c:v", encoder,
+	}
+	for _, idx := range opts.DropStreams {
+		args = append(args, "-map", "-0:"+strconv.Itoa(idx))
+	}
+	args = append(args,
+		"-c", "copy",
+		"-c:v:"+strconv.Itoa(opts.VideoStream), encoder,
 		"-crf", strconv.Itoa(opts.CRF),
 		"-preset", opts.Preset,
-		"-c:a", "copy",
-		"-c:s", "copy",
-	}
+	)
 	args = append(args, opts.ExtraArgs...)
 	if opts.Format != "" {
 		args = append(args, "-f", opts.Format)
@@ -78,9 +84,9 @@ func encodeArgs(opts Options) []string {
 	return args
 }
 
-// Encode runs opts.Encoder against opts.InputPath, writing to opts.OutputPath. Video
-// is re-encoded; audio and subtitles are copied untouched so nothing is
-// silently dropped on remux. Progress is parsed from `-progress pipe:1` and
+// Encode runs opts.Encoder against opts.InputPath, writing to opts.OutputPath. The
+// primary video stream is re-encoded; every other stream is copied untouched so
+// nothing is silently dropped on remux. Progress is parsed from `-progress pipe:1` and
 // reported via onProgress (may be nil). Cancelling ctx kills the whole ffmpeg
 // process group, not just the parent — ffmpeg can spawn children.
 func Encode(ctx context.Context, opts Options, onProgress ProgressFunc) error {
@@ -192,11 +198,19 @@ func parseFFTime(v string) (float64, error) {
 
 const maxErrorLines = 4
 
+var noiseMarkers = []string{
+	"x265 [info]",
+	"x265 [warning]",
+	"Error sending frames to consumers",
+	"Task finished with error code",
+	"Terminating thread with return code",
+}
+
 func failureMessage(stderr string, waitErr error) string {
 	var lines []string
 	for line := range strings.SplitSeq(stderr, "\n") {
 		line = strings.TrimSpace(line)
-		if line == "" || line == "Conversion failed!" {
+		if line == "" || line == "Conversion failed!" || isNoise(line) {
 			continue
 		}
 		if len(lines) > 0 && lines[len(lines)-1] == line {
@@ -205,13 +219,22 @@ func failureMessage(stderr string, waitErr error) string {
 		lines = append(lines, line)
 	}
 	if len(lines) > maxErrorLines {
-		lines = lines[len(lines)-maxErrorLines:]
+		lines = append(lines[:1], lines[len(lines)-maxErrorLines+1:]...)
 	}
 	exit := describeExit(waitErr)
 	if len(lines) == 0 {
 		return exit
 	}
 	return strings.Join(lines, "; ") + " (" + exit + ")"
+}
+
+func isNoise(line string) bool {
+	for _, m := range noiseMarkers {
+		if strings.Contains(line, m) {
+			return true
+		}
+	}
+	return false
 }
 
 func describeExit(err error) string {

@@ -5,6 +5,30 @@ source of truth: `scripts/release.sh` writes each entry here, commits it, tags t
 commit, and publishes the same text as the GitHub Release. The running binary embeds
 this file, so the in-app release notes always match the build you are on.
 
+## v0.0.55 — 2026-11-11
+
+Encoding is now easier to control: you can pause the queue whenever you want, or skip a single night's encode window without changing your schedule.
+
+### What's Changed
+
+#### Features
+- **Pause the queue**: new controls in the Queue page header and sidebar stop new jobs from starting. A job that is already running finishes normally, and forced jobs still run.
+- **Skip next window**: pauses the queue until the current or next encode window closes, then resumes automatically. You don't need to unpause it yourself.
+- The queue's estimated finish time now accounts for a pause. A pause with a resume time pushes the estimate back, and an indefinite pause hides it.
+
+#### Fixes
+- Data streams, such as timecode tracks, are now treated as uncopyable and dropped during re-encode instead of making the encode fail.
+- Failed-encode error messages no longer show harmless ffmpeg output like `set_mempolicy` warnings and "encoded N frames" summaries, so the real cause is easier to see.
+
+#### Improvements
+- The frontend is now built on Node 26, and all frontend and Go dependencies are upgraded to their latest versions.
+
+### Docker
+
+```
+docker pull ghcr.io/ReeceRose/reclaim:0.0.55
+```
+
 ## v0.0.54 — 2026-10-18
 
 This release fixes encodes that failed or mangled files with embedded cover art or unusual extra streams.

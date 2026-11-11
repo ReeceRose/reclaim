@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # ── Stage 1: Build the Next.js frontend ──────────────────────────────────────
-FROM node:24-alpine AS frontend-build
+FROM node:26-alpine AS frontend-build
 WORKDIR /build
 COPY web/package.json web/pnpm-lock.yaml ./
 RUN npm install -g "$(node -p 'require("./package.json").packageManager.split("+")[0]')"

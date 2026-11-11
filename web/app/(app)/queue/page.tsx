@@ -11,6 +11,7 @@ import {
   ArrowDownToLineIcon,
   ArrowUpToLineIcon,
   InfoIcon,
+  PauseIcon,
   RotateCcwIcon,
   SearchIcon,
 } from "lucide-react";
@@ -35,6 +36,7 @@ import {
   JobSelectionBar,
   QUEUE_MOVES,
 } from "@/components/queue/job-selection-bar";
+import { QueuePauseControl } from "@/components/queue/queue-pause-control";
 import {
   ConfirmQueueAction,
   HistoryToolbar,
@@ -82,6 +84,7 @@ import {
   formatDurationCompact,
   formatInt,
   formatZoneDay,
+  queuePauseInfo,
   relativeTime,
   windowInfo,
 } from "@/lib/format";
@@ -1426,6 +1429,7 @@ function QueueContent() {
   const queuedSavings = queueSummary?.queue_total_predicted_savings_bytes ?? 0;
   const queuedSeconds = queueSummary?.queue_total_estimated_seconds ?? 0;
   const win = windowInfo(settingsData, now, clockFormat);
+  const pause = queuePauseInfo(settingsData, now, clockFormat);
   const finishDay = queueSummary?.queue_estimated_finish_at
     ? formatZoneDay(
         new Date(queueSummary.queue_estimated_finish_at * 1000),
@@ -1454,7 +1458,8 @@ function QueueContent() {
         title="Queue & history"
         subtitle={`${running.length > 0 ? `${running.length} running · ` : ""}${formatInt(queuedCount)} queued · window ${win.label} ${settingsData.timezone}`}
       >
-        <div className="sm:ml-auto">
+        <div className="sm:ml-auto flex flex-wrap items-center gap-2">
+          <QueuePauseControl settings={settingsData} />
           <Badge
             variant="outline"
             className="gap-2 text-sm font-semibold px-3.5 py-2 rounded-xl border-line bg-surface"
@@ -1469,6 +1474,15 @@ function QueueContent() {
             />
             Window {win.open ? "open" : "closed"} · {win.detail}
           </Badge>
+          {pause && (
+            <Badge
+              variant="outline"
+              className="gap-2 text-sm font-semibold px-3.5 py-2 rounded-xl text-gold border-gold/32 bg-gold/10"
+            >
+              <PauseIcon className="size-3.5" />
+              {pause.label}
+            </Badge>
+          )}
         </div>
       </PageHeader>
 

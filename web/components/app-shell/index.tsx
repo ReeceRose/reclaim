@@ -25,6 +25,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         navBadges={shell.navBadges}
         settings={shell.settings}
         encodeWindow={shell.encodeWindow}
+        queuePause={shell.queuePause}
         username={shell.username}
         initials={shell.initials}
         version={shell.version}

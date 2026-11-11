@@ -113,7 +113,7 @@ func inspection(raw *probeOutput) *Inspection {
 	}
 	primary := -1
 	for _, s := range raw.Streams {
-		if s.CodecType != "attachment" && (s.CodecName == "" || s.CodecName == "unknown") {
+		if s.CodecType == "data" || (s.CodecType != "attachment" && (s.CodecName == "" || s.CodecName == "unknown")) {
 			insp.Uncopyable = append(insp.Uncopyable, s.Index)
 			continue
 		}

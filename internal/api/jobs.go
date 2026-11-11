@@ -340,12 +340,24 @@ func (s *Server) handleListJobs(c *echo.Context) error {
 			}
 			if queueTotalEstimated > 0 {
 				resp["queue_total_estimated_seconds"] = queueTotalEstimated
-				finish := config.ProjectQueueFinish(
-					time.Now().In(s.live.Location()),
-					s.live.EncodeWindowStart(), s.live.EncodeWindowEnd(),
-					runningLeft, forcedDurations, queuedDurations,
-				)
-				resp["queue_estimated_finish_at"] = finish.Unix()
+				now := time.Now().In(s.live.Location())
+				var resumeAt time.Time
+				held := false
+				if pause, err := s.store.Settings.QueuePause(ctx); err == nil && pause.ActiveAt(now.Unix()) {
+					if pause.ResumeAt != nil {
+						resumeAt = time.Unix(*pause.ResumeAt, 0)
+					} else {
+						held = len(queuedDurations) > 0
+					}
+				}
+				if !held {
+					finish := config.ProjectQueueFinish(
+						now,
+						s.live.EncodeWindowStart(), s.live.EncodeWindowEnd(),
+						runningLeft, forcedDurations, queuedDurations, resumeAt,
+					)
+					resp["queue_estimated_finish_at"] = finish.Unix()
+				}
 			}
 			if queuedCount > 0 {
 				resp["queued_count"] = queuedCount

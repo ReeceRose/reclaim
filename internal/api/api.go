@@ -207,6 +207,8 @@ func (s *Server) Handler() http.Handler {
 	api.POST("/jobs/dismiss", s.handleDismissJobs)
 	api.POST("/jobs/:id/cancel", s.handleCancelJob)
 	api.POST("/jobs/:id/force", s.handleForceJob)
+	api.POST("/queue/pause", s.handlePauseQueue)
+	api.POST("/queue/resume", s.handleResumeQueue)
 	api.DELETE("/jobs/:id", s.handleDeleteJob)
 
 	// Events audit log.

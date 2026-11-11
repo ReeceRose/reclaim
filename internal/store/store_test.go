@@ -40,8 +40,8 @@ func TestMigrate_idempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("version: %v", err)
 	}
-	if version != 23 {
-		t.Fatalf("want version 23, got %d", version)
+	if version != 24 {
+		t.Fatalf("want version 24, got %d", version)
 	}
 }
 

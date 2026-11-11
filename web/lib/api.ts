@@ -534,6 +534,8 @@ export interface Settings {
   server_time: string;
   window_open: boolean;
   window_changes_at: number | null;
+  queue_paused: boolean;
+  queue_resume_at: number | null;
   encode_window_start: string;
   encode_window_end: string;
   scan_interval: string;
@@ -551,6 +553,11 @@ export interface Settings {
   notify_webhook_url: string;
   notify_webhook_format: WebhookFormat;
 }
+
+export type QueuePauseState = Pick<
+  Settings,
+  "queue_paused" | "queue_resume_at"
+>;
 
 export type WebhookFormat = "json" | "discord" | "slack" | "ntfy";
 
@@ -846,6 +853,11 @@ export const api = {
 
   // Settings
   settings: () => request<Settings>("GET", "/api/settings"),
+  pauseQueue: (skipWindow: boolean) =>
+    request<QueuePauseState>("POST", "/api/queue/pause", {
+      skip_window: skipWindow,
+    }),
+  resumeQueue: () => request<QueuePauseState>("POST", "/api/queue/resume"),
 
   // Release notes (embedded changelog — no outbound request from the server)
   releases: () => request<ReleasesResponse>("GET", "/api/releases"),

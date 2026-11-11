@@ -271,21 +271,51 @@ func TestProjectQueueFinish(t *testing.T) {
 		start, end     time.Duration
 		running        time.Duration
 		forced, queued []time.Duration
+		resumeAt       time.Time
 		want           time.Time
 	}{
-		{"closed waits for open", at(1, 12, 0), 0, 8 * time.Hour, 0, nil, hours(1), at(2, 1, 0)},
-		{"open fits tonight", at(2, 1, 0), 0, 8 * time.Hour, 0, nil, hours(2, 3), at(2, 6, 0)},
-		{"last pull overruns close", at(2, 1, 0), 0, 8 * time.Hour, 0, nil, hours(6, 3), at(2, 10, 0)},
-		{"spills to next night", at(2, 1, 0), 0, 8 * time.Hour, 0, nil, hours(6, 3, 1), at(3, 1, 0)},
-		{"running job ignores window", at(2, 7, 0), 0, 8 * time.Hour, 2 * time.Hour, nil, hours(1), at(3, 1, 0)},
-		{"forced jobs ignore window", at(1, 12, 0), 0, 8 * time.Hour, 0, hours(2), nil, at(1, 14, 0)},
-		{"always open is a plain sum", at(1, 12, 0), 3 * time.Hour, 3 * time.Hour, time.Hour, hours(1), hours(1, 1), at(1, 16, 0)},
+		{"closed waits for open", at(1, 12, 0), 0, 8 * time.Hour, 0, nil, hours(1), time.Time{}, at(2, 1, 0)},
+		{"open fits tonight", at(2, 1, 0), 0, 8 * time.Hour, 0, nil, hours(2, 3), time.Time{}, at(2, 6, 0)},
+		{"last pull overruns close", at(2, 1, 0), 0, 8 * time.Hour, 0, nil, hours(6, 3), time.Time{}, at(2, 10, 0)},
+		{"spills to next night", at(2, 1, 0), 0, 8 * time.Hour, 0, nil, hours(6, 3, 1), time.Time{}, at(3, 1, 0)},
+		{"running job ignores window", at(2, 7, 0), 0, 8 * time.Hour, 2 * time.Hour, nil, hours(1), time.Time{}, at(3, 1, 0)},
+		{"forced jobs ignore window", at(1, 12, 0), 0, 8 * time.Hour, 0, hours(2), nil, time.Time{}, at(1, 14, 0)},
+		{"always open is a plain sum", at(1, 12, 0), 3 * time.Hour, 3 * time.Hour, time.Hour, hours(1), hours(1, 1), time.Time{}, at(1, 16, 0)},
+		{"skipped window waits for the next", at(1, 12, 0), 0, 8 * time.Hour, 0, nil, hours(1), at(2, 8, 0), at(3, 1, 0)},
+		{"paused queue still runs forced", at(1, 12, 0), 0, 8 * time.Hour, 0, hours(2), nil, at(2, 8, 0), at(1, 14, 0)},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := ProjectQueueFinish(c.now, c.start, c.end, c.running, c.forced, c.queued)
+			got := ProjectQueueFinish(c.now, c.start, c.end, c.running, c.forced, c.queued, c.resumeAt)
 			if !got.Equal(c.want) {
 				t.Errorf("finish = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestNextWindowClose(t *testing.T) {
+	at := func(day, h, m int) time.Time {
+		return time.Date(2026, 1, day, h, m, 0, 0, time.UTC)
+	}
+	cases := []struct {
+		name       string
+		now        time.Time
+		start, end time.Duration
+		want       time.Time
+		wantOK     bool
+	}{
+		{"open skips the rest of tonight", at(1, 2, 0), 0, 8 * time.Hour, at(1, 8, 0), true},
+		{"closed skips the upcoming window", at(1, 12, 0), 0, 8 * time.Hour, at(2, 8, 0), true},
+		{"overnight closed", at(1, 12, 0), 22 * time.Hour, 6 * time.Hour, at(2, 6, 0), true},
+		{"overnight open before midnight", at(1, 23, 0), 22 * time.Hour, 6 * time.Hour, at(2, 6, 0), true},
+		{"always open has no close", at(1, 12, 0), 3 * time.Hour, 3 * time.Hour, time.Time{}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, ok := NextWindowClose(c.now, c.start, c.end)
+			if ok != c.wantOK || !got.Equal(c.want) {
+				t.Errorf("NextWindowClose = %v, %v; want %v, %v", got, ok, c.want, c.wantOK)
 			}
 		})
 	}

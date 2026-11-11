@@ -56,7 +56,17 @@ func (s *Server) handleGetSettings(c *echo.Context) error {
 	if until > 0 {
 		resp["window_changes_at"] = now.Add(until).Unix()
 	}
+	resp["queue_paused"] = false
+	resp["queue_resume_at"] = nil
 	if s.store != nil {
+		pause, err := s.store.Settings.QueuePause(c.Request().Context())
+		if err != nil {
+			return serverError(c, err)
+		}
+		if pause.ActiveAt(now.Unix()) {
+			resp["queue_paused"] = true
+			resp["queue_resume_at"] = pause.ResumeAt
+		}
 		missing, err := s.store.Media.MissingOverview(c.Request().Context())
 		if err != nil {
 			return serverError(c, err)

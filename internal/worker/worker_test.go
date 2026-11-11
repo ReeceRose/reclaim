@@ -148,6 +148,76 @@ func TestWithinWindow(t *testing.T) {
 	}
 }
 
+func TestQueuePaused(t *testing.T) {
+	st := newStore(t)
+	ctx := context.Background()
+	clock := func() time.Time { return time.Unix(1000, 0) }
+	w := New(st, fakeWindow{}, &fakeHub{}, nil, WithClock(clock))
+
+	if w.queuePaused(ctx) {
+		t.Fatal("fresh queue reads as paused")
+	}
+	if err := st.Settings.SetQueuePause(ctx, store.QueuePause{Paused: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !w.queuePaused(ctx) {
+		t.Error("indefinite pause not seen")
+	}
+	later, earlier := int64(1001), int64(1000)
+	if err := st.Settings.SetQueuePause(ctx, store.QueuePause{Paused: true, ResumeAt: &later}); err != nil {
+		t.Fatal(err)
+	}
+	if !w.queuePaused(ctx) {
+		t.Error("pause before its resume time not seen")
+	}
+	if err := st.Settings.SetQueuePause(ctx, store.QueuePause{Paused: true, ResumeAt: &earlier}); err != nil {
+		t.Fatal(err)
+	}
+	if w.queuePaused(ctx) {
+		t.Error("pause past its resume time still holds")
+	}
+}
+
+// A paused queue leaves queued jobs alone even with the window open.
+func TestRunHoldsPausedQueue(t *testing.T) {
+	st := newStore(t)
+	ctx := context.Background()
+	codec := "h264"
+	id, err := st.Media.Insert(ctx, &store.MediaFile{
+		Path: filepath.Join(t.TempDir(), "m.mkv"), LibraryType: "movie", SizeBytes: 10,
+		Mtime: 1, Fingerprint: "fp", VideoCodec: &codec, Status: "active",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobID, err := st.Jobs.Create(ctx, &store.TranscodeJob{
+		MediaFileID: id, ProfileID: 1, Status: "queued", QueuedAt: 1, OriginalSizeBytes: 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Settings.SetQueuePause(ctx, store.QueuePause{Paused: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	encode := func(context.Context, ffmpeg.Options, ffmpeg.ProgressFunc) error {
+		t.Error("encode ran while the queue was paused")
+		return nil
+	}
+	w := New(st, fakeWindow{}, &fakeHub{}, nil, WithEncodeFunc(encode), WithPollInterval(5*time.Millisecond))
+	runCtx, cancel := context.WithTimeout(ctx, 60*time.Millisecond)
+	defer cancel()
+	w.Run(runCtx)
+
+	job, err := st.Jobs.GetByID(ctx, jobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job.Status != "queued" {
+		t.Errorf("job status = %q, want queued", job.Status)
+	}
+}
+
 // --- processJob ------------------------------------------------------------
 
 func TestProcessJobHappyPath(t *testing.T) {

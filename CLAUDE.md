@@ -105,7 +105,7 @@ Swap `-c:v libx264` for `-c:v mpeg4` on some files to get non-H.264 entries that
 3. `store.Open()` — opens SQLite (WAL mode, two pools: 1 writer / 25 readers), runs goose migrations, bootstraps defaults
 4. `config.NewLive(cfg)` — creates the runtime-mutable settings holder (encode window, scan interval, probe concurrency); read by the scanner and worker on every use so PUT `/api/settings` takes effect without a restart
 5. `scanner.New()` + `sc.Start(ctx)` — runs startup scan, starts fsnotify watcher, schedules periodic rescans; `notify.New()` + `nt.Run(ctx)` batches the new candidates it finds
-6. `api.New()` — wires routes on Echo v5; full route list: `/healthz`, `/api/{setup,login,logout,session}`, `/api/{stats,files,candidates}{,/grouped,/grouped/seasons,/grouped/episodes}`, `/api/stats/savings`, `/api/files/:id`, `/api/scan{,/full}`, `/api/profiles{,/:id}`, `/api/jobs{,/reorder,/sort,/cancel,/force,/retry,/dismiss,/:id/cancel,/:id/force,/:id}`, `/api/events{,/:id}`, `/api/settings{,/credentials,/prune-missing,/notify-test}`, `/api/metadata{,/search,/refresh}`, `/api/releases{,/seen}`, `/api/ws`
+6. `api.New()` — wires routes on Echo v5; full route list: `/healthz`, `/api/{setup,login,logout,session}`, `/api/{stats,files,candidates}{,/grouped,/grouped/seasons,/grouped/episodes}`, `/api/stats/savings`, `/api/files/:id`, `/api/scan{,/full}`, `/api/profiles{,/:id}`, `/api/jobs{,/reorder,/sort,/cancel,/force,/retry,/dismiss,/:id/cancel,/:id/force,/:id}`, `/api/queue/{pause,resume}`, `/api/events{,/:id}`, `/api/settings{,/credentials,/prune-missing,/notify-test}`, `/api/metadata{,/search,/refresh}`, `/api/releases{,/seen}`, `/api/ws`
 7. `worker.New()` + `wk.Run(ctx)` — encode loop; polls for queued jobs inside the window
 
 ### Package map
@@ -348,7 +348,7 @@ The frontend uses the **Next.js App Router** (`web/app/`). **Important:** `web/A
 
 ### WebSocket events
 
-The hub broadcasts: `job_started`, `job_progress` (with `percent`), `job_completed`, `job_failed`, `job_cancelled`, `jobs_queued`, `jobs_reordered`, `event_created`. The scanner broadcasts `scan_started`, `scan_completed`, and `scan_failed` during scans, and `event_created` for its `file_superseded` / `file_replaced` reconciliations. The notifier broadcasts `event_created` for its `candidates_added` batches.
+The hub broadcasts: `job_started`, `job_progress` (with `percent`), `job_completed`, `job_failed`, `job_cancelled`, `jobs_queued`, `jobs_reordered`, `queue_pause_changed`, `event_created`. The scanner broadcasts `scan_started`, `scan_completed`, and `scan_failed` during scans, and `event_created` for its `file_superseded` / `file_replaced` reconciliations. The notifier broadcasts `event_created` for its `candidates_added` batches.
 
 ### Queue page
 
@@ -384,6 +384,17 @@ so the source-codec filter resolves a completed job's source from its
 `savings_ledger` row (`jobSourceCodecSQL`), and the history tab's codec options
 come from `history_source_codecs` rather than library stats. Unlike the
 `queue_*` totals, the `history` block honours the filter.
+
+The header's pause controls (`components/queue/queue-pause-control.tsx`) write
+`settings.queue_paused`/`queue_resume_at` (migration `00024`) through
+`POST /api/queue/{pause,resume}`. The worker checks it beside `withinWindow`
+before each window-bound claim, so a pause never interrupts the running job and
+never holds forced jobs. "Skip next window" stamps `queue_resume_at` with
+`config.NextWindowClose` — the close of the window open now, or else the next
+one — and the pause lapses on its own once that passes (`QueuePause.ActiveAt`);
+nothing clears the row, so readers must go through `ActiveAt`.
+`ProjectQueueFinish` starts no queued job before the resume time, and an
+indefinite pause omits `queue_estimated_finish_at`.
 
 The running job is pinned above the tabs. The queued tab's totals come from the
 shell's own `["jobs", "queued-count"]` query (`GET /api/jobs?status=queued&limit=1`),

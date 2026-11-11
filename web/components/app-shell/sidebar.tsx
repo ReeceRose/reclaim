@@ -2,7 +2,7 @@ import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { Settings } from "@/lib/api";
-import type { windowInfo } from "@/lib/format";
+import type { queuePauseInfo, windowInfo } from "@/lib/format";
 import { BrandLink } from "./brand-link";
 import { isNavActive, NAV_GROUPS, NAV_ITEMS } from "./nav-config";
 import { NotificationBell } from "./notification-bell";
@@ -11,6 +11,7 @@ import { WindowArc } from "./window-arc";
 import { WsDisconnectedBanner } from "./ws-disconnected-banner";
 
 type EncodeWindow = ReturnType<typeof windowInfo>;
+type QueuePause = ReturnType<typeof queuePauseInfo>;
 
 export function Sidebar({
   pathname,
@@ -21,6 +22,7 @@ export function Sidebar({
   navBadges,
   settings,
   encodeWindow,
+  queuePause,
   username,
   initials,
   version,
@@ -37,6 +39,7 @@ export function Sidebar({
   navBadges: Record<string, string | null>;
   settings: Settings | undefined;
   encodeWindow: EncodeWindow | null;
+  queuePause: QueuePause;
   username: string;
   initials: string;
   version: string | null;
@@ -131,6 +134,11 @@ export function Sidebar({
               >
                 {encodeWindow.detail}
               </div>
+              {queuePause && (
+                <div className="text-xs leading-tight mt-0.5 text-gold">
+                  {queuePause.detail}
+                </div>
+              )}
             </div>
           </div>
         )}

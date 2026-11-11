@@ -154,8 +154,8 @@ func (w *Worker) Run(ctx context.Context) {
 			}
 		}
 
-		// Drain the queue while inside the window, one job at a time.
-		for w.withinWindow() {
+		// Drain the queue while inside the window and not paused, one job at a time.
+		for w.withinWindow() && !w.queuePaused(ctx) {
 			job, err := w.store.Jobs.ClaimNextQueued(ctx, w.clock().Unix())
 			if errors.Is(err, store.ErrNotFound) {
 				break // queue empty
@@ -206,6 +206,20 @@ func (w *Worker) withinWindow() bool {
 	}
 	open, _ := config.WindowState(w.clock().In(loc), w.window.EncodeWindowStart(), w.window.EncodeWindowEnd())
 	return open
+}
+
+// queuePaused reports whether the operator has paused the queue. A read error
+// pauses rather than runs, since a pause the worker cannot see is one it would
+// ignore; the next poll retries.
+func (w *Worker) queuePaused(ctx context.Context) bool {
+	p, err := w.store.Settings.QueuePause(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.Error("worker: read queue pause", "err", err)
+		}
+		return true
+	}
+	return p.ActiveAt(w.clock().Unix())
 }
 
 // processJob runs one job end-to-end: encode → verify → replace. The job is

@@ -208,7 +208,8 @@ func TestInspectionSkipsCoverArtAndUncopyableStreams(t *testing.T) {
 			{"index": 3, "codec_type": "subtitle", "codec_name": "unknown"},
 			{"index": 4, "codec_type": "subtitle", "codec_name": "subrip"},
 			{"index": 5, "codec_type": "data"},
-			{"index": 6, "codec_type": "attachment"}
+			{"index": 6, "codec_type": "attachment"},
+			{"index": 7, "codec_type": "data", "codec_name": "timed_id3"}
 		]
 	}`)
 	var raw probeOutput
@@ -222,7 +223,7 @@ func TestInspectionSkipsCoverArtAndUncopyableStreams(t *testing.T) {
 	if got.VideoStreams != 2 || got.AudioStreams != 1 || got.SubtitleStreams != 1 {
 		t.Errorf("counts = %dv %da %ds, want 2v 1a 1s", got.VideoStreams, got.AudioStreams, got.SubtitleStreams)
 	}
-	if !slices.Equal(got.Uncopyable, []int{3, 5}) {
-		t.Errorf("uncopyable = %v, want [3 5]", got.Uncopyable)
+	if !slices.Equal(got.Uncopyable, []int{3, 5, 7}) {
+		t.Errorf("uncopyable = %v, want [3 5 7]", got.Uncopyable)
 	}
 }

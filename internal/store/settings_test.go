@@ -79,3 +79,39 @@ func TestEnsureClockFormat_addsMissingColumn(t *testing.T) {
 		t.Errorf("clock format = %q, want %q", got, ClockFormat24h)
 	}
 }
+
+func TestQueuePause_roundTripsAndLapses(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+
+	p, err := s.Settings.QueuePause(ctx)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if p.ActiveAt(0) {
+		t.Fatal("fresh DB queue is paused")
+	}
+
+	if err := s.Settings.SetQueuePause(ctx, QueuePause{Paused: true}); err != nil {
+		t.Fatalf("pause: %v", err)
+	}
+	if p, _ = s.Settings.QueuePause(ctx); !p.ActiveAt(1 << 40) {
+		t.Error("indefinite pause lapsed")
+	}
+
+	resume := int64(1000)
+	if err := s.Settings.SetQueuePause(ctx, QueuePause{Paused: true, ResumeAt: &resume}); err != nil {
+		t.Fatalf("skip: %v", err)
+	}
+	p, _ = s.Settings.QueuePause(ctx)
+	if !p.ActiveAt(999) || p.ActiveAt(1000) {
+		t.Errorf("pause until 1000: active at 999 = %v, at 1000 = %v", p.ActiveAt(999), p.ActiveAt(1000))
+	}
+
+	if err := s.Settings.SetQueuePause(ctx, QueuePause{}); err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	if p, _ = s.Settings.QueuePause(ctx); p.Paused || p.ResumeAt != nil {
+		t.Errorf("after resume = %+v", p)
+	}
+}

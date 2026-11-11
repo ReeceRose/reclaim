@@ -9,7 +9,12 @@ import { useNow } from "@/hooks/use-now";
 import { useWS } from "@/hooks/use-ws";
 import { api, type ScanProgress } from "@/lib/api";
 import { isEfficientCodec } from "@/lib/codec";
-import { formatInt, formatVersion, windowInfo } from "@/lib/format";
+import {
+  formatInt,
+  formatVersion,
+  queuePauseInfo,
+  windowInfo,
+} from "@/lib/format";
 
 export function useShellData({
   onOpenReleaseNotes,
@@ -128,6 +133,9 @@ export function useShellData({
   };
 
   const encodeWindow = settings ? windowInfo(settings, now, clockFormat) : null;
+  const queuePause = settings
+    ? queuePauseInfo(settings, now, clockFormat)
+    : null;
   const username = session?.username ?? "";
   const initials = username.slice(0, 2).toUpperCase() || "?";
   const version = session
@@ -166,6 +174,7 @@ export function useShellData({
     navBadges,
     settings,
     encodeWindow,
+    queuePause,
     username,
     initials,
     version,

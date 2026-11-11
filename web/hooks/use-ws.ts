@@ -143,6 +143,9 @@ export function useWS() {
             qc.invalidateQueries({ queryKey: ["library"] });
             qc.invalidateQueries({ queryKey: ["stats"] });
           }
+        } else if (event === "queue_pause_changed") {
+          qc.invalidateQueries({ queryKey: ["settings"] });
+          qc.invalidateQueries({ queryKey: ["jobs"] });
         } else if (event === "job_progress") {
           const { job_id, percent } = data as {
             job_id: number;

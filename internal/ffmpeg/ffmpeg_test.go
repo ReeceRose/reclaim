@@ -212,6 +212,7 @@ func TestFailureMessage(t *testing.T) {
 		{"collapses repeats", "a\na\nb\n", "a; b (exit status 234)"},
 		{"keeps first and last lines", "1\n2\n3\n4\n5\n6\n", "1; 4; 5; 6 (exit status 234)"},
 		{"drops noise", "x265 [warning]: Source height < 720p\n[mp4 @ 0x1] Could not find tag for codec hevc in stream #2\n[vf#0:0 @ 0x2] Task finished with error code: -22 (Invalid argument)\n", "[mp4 @ 0x1] Could not find tag for codec hevc in stream #2 (exit status 234)"},
+		{"drops x265 and numa chatter", "set_mempolicy: Operation not permitted\n[mp4 @ 0x1] Could not find tag for codec timed_id3 in stream #2\nError while filtering: Invalid argument\n[out#0/mp4 @ 0x2] Nothing was written into output file\nencoded 0 frames\nencoded 1 frames in 0.14s (7.19 fps)\n", "[mp4 @ 0x1] Could not find tag for codec timed_id3 in stream #2; Error while filtering: Invalid argument; [out#0/mp4 @ 0x2] Nothing was written into output file (exit status 234)"},
 	}
 	for _, c := range cases {
 		if got := failureMessage(c.stderr, exit); got != c.want {

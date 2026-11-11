@@ -726,7 +726,9 @@ includes (or omits) `queued`, and omitted when the queue is empty:
   replaying those estimates against the encode window: the running job and any
   forced jobs run immediately, and every other job starts only while the window
   is open — but, like the worker, runs to completion once started, so a night
-  can overrun the window's end by up to one job. Returned alongside
+  can overrun the window's end by up to one job. While the queue is paused no
+  job starts before the pause's `queue_resume_at`; an indefinite pause with
+  queued jobs omits the field, since the queue never drains. Returned alongside
   `queue_total_estimated_seconds`.
 - `queue_total_original_bytes` and `queue_total_predicted_savings_bytes` sum
   `original_size_bytes` and `predicted_savings_bytes` over **queued jobs only**,
@@ -851,6 +853,22 @@ cancelled first.
 - `204` → dismissed
 - `404` → not found · `409` → job is still queued/running/verifying
 
+### `POST /api/queue/pause`
+Stops the worker pulling queued jobs. The running job finishes, and forced jobs
+still run. Body `{ "skip_window": false }` (or an empty body) pauses until
+`POST /api/queue/resume`; `{ "skip_window": true }` pauses until the window that
+is open now — or, if it is closed, the next one — closes, then lapses on its own.
+The pause is stored in the DB, so it survives a restart, and the resume time is
+fixed when the pause is made: a later window change does not move it.
+- `200` → `{ "queue_paused": true, "queue_resume_at": 1790000000 | null }`
+- `400` → `skip_window` with an always-open window (start == end), which has no close to skip to
+
+### `POST /api/queue/resume`
+Lifts any pause.
+- `200` → `{ "queue_paused": false, "queue_resume_at": null }`
+
+Both broadcast `queue_pause_changed` with the same body.
+
 ---
 
 ## Events
@@ -906,6 +924,8 @@ its env var on every later boot.
   "server_time": "23:24",
   "window_open": false,
   "window_changes_at": 1690000000,
+  "queue_paused": false,
+  "queue_resume_at": null,
   "encode_window_start": "00:00",
   "encode_window_end": "06:00",
   "scan_interval": "24h0m0s",
@@ -933,6 +953,9 @@ and log stamps are always UTC, so this is what maps them to wall time. It is see
 `encode_window_start == encode_window_end` and the window is therefore always open) are the same
 values the worker gates on. Clients must render these rather than recomputing the window from the
 browser clock, which disagrees whenever the viewer is in a different zone than the server.
+`queue_paused` is true while an operator pause holds the queue (see `POST /api/queue/pause`);
+`queue_resume_at` is when a skipped-window pause lapses, `null` for an indefinite one. A pause
+past its resume time reads as not paused.
 `clock_format` is `"12h"` or `"24h"` and decides how the UI renders every wall-clock time
 (encode window, scan anchor, window badge). It is instance-wide, has no env var, and defaults
 to `"12h"`; unlike the other fields it is stored in the DB rather than in `config.Live`.
@@ -1176,6 +1199,7 @@ Every message is a typed envelope:
 | `job_completed` | `{ "job_id", "output_size_bytes", ... }` | encode + verify + swap succeeded |
 | `job_failed` | `{ "job_id", "error" }` | encode or verification failed |
 | `job_cancelled` | `{ "job_id" }` | a job is cancelled |
+| `queue_pause_changed` | `{ "queue_paused", "queue_resume_at" }` | the queue is paused, set to skip a window, or resumed |
 | `event_created` | event object (same shape as `/api/events` items) | audit log entry written |
 
 The server sends WebSocket pings every ~54s; clients should respond with pongs

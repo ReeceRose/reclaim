@@ -204,6 +204,7 @@ var noiseMarkers = []string{
 	"Error sending frames to consumers",
 	"Task finished with error code",
 	"Terminating thread with return code",
+	"set_mempolicy",
 }
 
 func failureMessage(stderr string, waitErr error) string {
@@ -229,6 +230,9 @@ func failureMessage(stderr string, waitErr error) string {
 }
 
 func isNoise(line string) bool {
+	if strings.HasPrefix(line, "encoded ") && strings.Contains(line, " frames") {
+		return true
+	}
 	for _, m := range noiseMarkers {
 		if strings.Contains(line, m) {
 			return true

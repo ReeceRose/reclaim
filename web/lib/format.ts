@@ -211,6 +211,30 @@ export function windowInfo(
   };
 }
 
+/**
+ * queuePauseInfo describes an operator pause of the queue, or null when the
+ * queue is running. A pause with a resume time is a skipped window; the time is
+ * shown in the server's zone, the clock the worker resumes on.
+ */
+export function queuePauseInfo(
+  settings: Pick<Settings, "queue_paused" | "queue_resume_at" | "timezone">,
+  now: Date,
+  format: ClockFormat,
+): { label: string; detail: string } | null {
+  if (!settings.queue_paused) return null;
+  const resumeAt = settings.queue_resume_at;
+  if (resumeAt == null)
+    return { label: "Queue paused", detail: "queue paused" };
+  const at = new Date(resumeAt * 1000);
+  const clock = formatZoneClock(at, settings.timezone, format);
+  const day = formatZoneDay(at, now, settings.timezone)?.day;
+  const dayWord =
+    day === "Today" ? null : day === "Tomorrow" ? "tomorrow" : day;
+  const when = [dayWord, clock].filter(Boolean).join(" ");
+  const detail = when ? `window skipped · resumes ${when}` : "window skipped";
+  return { label: `W${detail.slice(1)}`, detail };
+}
+
 /** baseName extracts the file name from an absolute path. */
 export function baseName(path: string): string {
   const i = path.lastIndexOf("/");

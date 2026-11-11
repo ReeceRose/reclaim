@@ -363,20 +363,42 @@ func WindowState(now time.Time, start, end time.Duration) (open bool, until time
 // its loop against the window: the running job finishes wherever it is, forced
 // jobs run back to back regardless of the window, and each remaining job starts
 // only while the window is open — a job pulled just before close still runs to
-// completion, so a night can overrun its end by up to one job. now must be in
-// the window's location, since WindowState reads its wall clock.
-func ProjectQueueFinish(now time.Time, start, end, running time.Duration, forced, queued []time.Duration) time.Time {
+// completion, so a night can overrun its end by up to one job. A paused queue
+// starts no job before resumeAt (zero when not paused); forced jobs ignore it.
+// now must be in the window's location, since WindowState reads its wall clock.
+func ProjectQueueFinish(now time.Time, start, end, running time.Duration, forced, queued []time.Duration, resumeAt time.Time) time.Time {
 	t := now.Add(running)
 	for _, d := range forced {
 		t = t.Add(d)
 	}
 	for _, d := range queued {
+		if t.Before(resumeAt) {
+			t = resumeAt.In(now.Location())
+		}
 		if open, until := WindowState(t, start, end); !open {
 			t = t.Add(until)
 		}
 		t = t.Add(d)
 	}
 	return t
+}
+
+// NextWindowClose returns when the window that is open now, or else the next
+// one to open, closes: the instant a "skip the next window" pause ends. ok is
+// false for an always-open window, which has no close to skip to.
+func NextWindowClose(now time.Time, start, end time.Duration) (close time.Time, ok bool) {
+	if start == end {
+		return time.Time{}, false
+	}
+	open, until := WindowState(now, start, end)
+	if open {
+		return now.Add(until), true
+	}
+	length := end - start
+	if length < 0 {
+		length += 24 * time.Hour
+	}
+	return now.Add(until + length), true
 }
 
 // FormatHHMM renders a since-midnight duration back to "HH:MM" for the API.

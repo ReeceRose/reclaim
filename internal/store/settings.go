@@ -234,3 +234,45 @@ func (s *Settings) ensureSecret(ctx context.Context) error {
 	)
 	return err
 }
+
+// QueuePause is the operator's hold on the encode queue. A pause with a nil
+// ResumeAt lasts until it is lifted by hand; one with ResumeAt lapses on its
+// own at that unix time.
+type QueuePause struct {
+	Paused   bool
+	ResumeAt *int64
+}
+
+// ActiveAt reports whether the pause still holds the queue at now (unix).
+func (p QueuePause) ActiveAt(now int64) bool {
+	return p.Paused && (p.ResumeAt == nil || now < *p.ResumeAt)
+}
+
+// QueuePause returns the stored queue pause.
+func (s *Settings) QueuePause(ctx context.Context) (QueuePause, error) {
+	var paused bool
+	var resume sql.NullInt64
+	if err := s.r.QueryRowContext(ctx,
+		"SELECT queue_paused, queue_resume_at FROM settings WHERE id = 1",
+	).Scan(&paused, &resume); err != nil {
+		return QueuePause{}, err
+	}
+	p := QueuePause{Paused: paused}
+	if resume.Valid {
+		p.ResumeAt = &resume.Int64
+	}
+	return p, nil
+}
+
+// SetQueuePause replaces the stored queue pause. The zero value resumes.
+func (s *Settings) SetQueuePause(ctx context.Context, p QueuePause) error {
+	var resume any
+	if p.Paused && p.ResumeAt != nil {
+		resume = *p.ResumeAt
+	}
+	_, err := s.w.ExecContext(ctx,
+		"UPDATE settings SET queue_paused = ?, queue_resume_at = ? WHERE id = 1",
+		p.Paused, resume,
+	)
+	return err
+}

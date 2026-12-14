@@ -84,6 +84,7 @@ import {
   formatDurationCompact,
   formatInt,
   formatZoneDay,
+  formatZoneName,
   queuePauseInfo,
   relativeTime,
   windowInfo,
@@ -1456,7 +1457,7 @@ function QueueContent() {
     <>
       <PageHeader
         title="Queue & history"
-        subtitle={`${running.length > 0 ? `${running.length} running · ` : ""}${formatInt(queuedCount)} queued · window ${win.label} ${settingsData.timezone}`}
+        subtitle={`${running.length > 0 ? `${running.length} running · ` : ""}${formatInt(queuedCount)} queued · window ${win.label} ${formatZoneName(settingsData.timezone, now)}`}
       >
         <div className="sm:ml-auto flex flex-wrap items-center gap-2">
           <QueuePauseControl settings={settingsData} />

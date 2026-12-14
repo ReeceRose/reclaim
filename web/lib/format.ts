@@ -129,6 +129,42 @@ export function formatZoneClock(
 }
 
 /**
+ * formatZoneName gives a short display name for an IANA zone: its letter
+ * abbreviation at `at` (EST/EDT) when the locale has one year-round, else the
+ * city. Deciding per zone rather than per instant keeps London from flipping
+ * between "GMT" and "London" with daylight saving.
+ */
+export function formatZoneName(zone: string, at: Date): string {
+  const abbr = (d: Date) => {
+    try {
+      return (
+        new Intl.DateTimeFormat("en-US", {
+          timeZone: zone,
+          timeZoneName: "short",
+        })
+          .formatToParts(d)
+          .find((p) => p.type === "timeZoneName")?.value ?? null
+      );
+    } catch {
+      return null;
+    }
+  };
+  const year = at.getUTCFullYear();
+  const lettered = (d: Date) => {
+    const a = abbr(d);
+    return a != null && /^[A-Z]+$/.test(a);
+  };
+  if (
+    lettered(new Date(Date.UTC(year, 0, 15))) &&
+    lettered(new Date(Date.UTC(year, 6, 15)))
+  ) {
+    return abbr(at) ?? zone;
+  }
+  if (zone.startsWith("Etc/")) return abbr(at) ?? zone;
+  return (zone.split("/").pop() ?? zone).replace(/_/g, " ");
+}
+
+/**
  * formatZoneDay names the calendar day of an instant in the given zone relative
  * to now — "Today", "Tomorrow", or a weekday within the week — alongside its
  * short date. Past a week the date alone is the name.

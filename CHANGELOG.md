@@ -5,6 +5,21 @@ source of truth: `scripts/release.sh` writes each entry here, commits it, tags t
 commit, and publishes the same text as the GitHub Release. The running binary embeds
 this file, so the in-app release notes always match the build you are on.
 
+## v0.0.56 — 2026-12-14
+
+A small polish release for the Queue page header.
+
+### What's Changed
+
+#### Improvements
+- The Queue page header now shows a short timezone label next to the encode window instead of the full zone ID. For example, `America/New_York` is shown as `EST` or `EDT`. Zones without a standard letter abbreviation show the city name instead (for example, `Berlin` or `Sao Paulo`). The choice between abbreviation and city is made once per zone, not per date, so a zone like London keeps the same style of label all year instead of switching between "GMT" and "London" with daylight saving.
+
+### Docker
+
+```
+docker pull ghcr.io/ReeceRose/reclaim:0.0.56
+```
+
 ## v0.0.55 — 2026-11-11
 
 Encoding is now easier to control: you can pause the queue whenever you want, or skip a single night's encode window without changing your schedule.

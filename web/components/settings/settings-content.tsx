@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
+import { PageHeader } from "@/components/ui/page-header";
 import {
   api,
   type ClockFormat,
@@ -14,6 +15,13 @@ import {
   type Settings,
   type WebhookFormat,
 } from "@/lib/api";
+import { apiErrorMessage } from "@/lib/query-errors";
+import {
+  invalidateMedia,
+  invalidateMissingFiles,
+  invalidateProfiles,
+  queryKeys,
+} from "@/lib/query-keys";
 import { AccountPanel } from "./account-panel";
 import { EncodingPanel } from "./encoding-panel";
 import {
@@ -30,16 +38,16 @@ export function SettingsContent() {
   const qc = useQueryClient();
 
   const { data: settings } = useSuspenseQuery({
-    queryKey: ["settings"],
+    queryKey: queryKeys.settings,
     queryFn: api.settings,
     refetchInterval: 60_000,
   });
   const { data: session } = useSuspenseQuery({
-    queryKey: ["session"],
+    queryKey: queryKeys.session,
     queryFn: api.session,
   });
   const { data: profilesData } = useSuspenseQuery({
-    queryKey: ["profiles"],
+    queryKey: queryKeys.profiles,
     queryFn: api.profiles,
     staleTime: 30_000,
   });
@@ -48,10 +56,10 @@ export function SettingsContent() {
   const [timezone, setTimezone] = useState(settings.timezone);
   const [windowStart, setWindowStart] = useState(settings.encode_window_start);
   const [windowEnd, setWindowEnd] = useState(settings.encode_window_end);
-  const [scanIntervalHours, setScanIntervalHours] = useState(() => {
-    const m = settings.scan_interval.match(/^(\d+)h/);
-    return m ? parseInt(m[1], 10) : 24;
-  });
+  const savedScanHours = Number(
+    settings.scan_interval.match(/^(\d+)h/)?.[1] ?? 24,
+  );
+  const [scanIntervalHours, setScanIntervalHours] = useState(savedScanHours);
   const [scanAnchor, setScanAnchor] = useState(settings.scan_anchor ?? "00:00");
   const [probeConcurrency, setProbeConcurrency] = useState(
     settings.probe_concurrency,
@@ -75,25 +83,45 @@ export function SettingsContent() {
     settings.notify_webhook_format,
   );
 
+  const [notifyJobFailed, setNotifyJobFailed] = useState(
+    settings.notify_job_failed,
+  );
+
   const [credPassword, setCredPassword] = useState("");
   const [credConfirm, setCredConfirm] = useState("");
 
   const settingsMutation = useMutation({
     mutationFn: () =>
       api.updateSettings({
-        timezone,
-        encode_window_start: windowStart,
-        encode_window_end: windowEnd,
-        scan_interval: `${scanIntervalHours}h0m0s`,
-        scan_anchor: scanAnchor,
-        probe_concurrency: probeConcurrency,
-        oversize_threshold: oversizeThreshold,
+        ...(timezone !== settings.timezone && { timezone }),
+        ...(windowStart !== settings.encode_window_start && {
+          encode_window_start: windowStart,
+        }),
+        ...(windowEnd !== settings.encode_window_end && {
+          encode_window_end: windowEnd,
+        }),
+        ...(scanIntervalHours !== savedScanHours && {
+          scan_interval: `${scanIntervalHours}h0m0s`,
+        }),
+        ...(scanAnchor !== settings.scan_anchor && {
+          scan_anchor: scanAnchor,
+        }),
+        ...(probeConcurrency !== settings.probe_concurrency && {
+          probe_concurrency: probeConcurrency,
+        }),
+        ...(oversizeThreshold !== settings.oversize_threshold && {
+          oversize_threshold: oversizeThreshold,
+        }),
       }),
     onSuccess: () => {
       toast.success("Settings saved");
-      qc.invalidateQueries({ queryKey: ["settings"] });
+      void qc.invalidateQueries({ queryKey: queryKeys.settings });
+      void invalidateMedia(qc);
     },
-    onError: () => toast.error("Failed to save settings"),
+    onError: (err) =>
+      toast.error("Failed to save settings", {
+        description: apiErrorMessage(err),
+      }),
   });
 
   const retentionMutation = useMutation({
@@ -110,11 +138,13 @@ export function SettingsContent() {
           ? "Missing files will be kept indefinitely"
           : `Missing files will be removed after ${RETENTION_OPTIONS.find((o) => o.value === value)?.label ?? value}`,
       );
-      qc.invalidateQueries({ queryKey: ["settings"] });
+      qc.invalidateQueries({ queryKey: queryKeys.settings });
     },
-    onError: (_err, _value, previous) => {
+    onError: (err, _value, previous) => {
       setMissingRetention(previous ?? "0");
-      toast.error("Failed to save retention period");
+      toast.error("Failed to save retention period", {
+        description: apiErrorMessage(err),
+      });
     },
   });
 
@@ -132,11 +162,13 @@ export function SettingsContent() {
           ? "Redownloads will no longer be matched"
           : `Redownloads will be matched within ${LOOKBACK_OPTIONS.find((o) => o.value === value)?.label ?? value}`,
       );
-      qc.invalidateQueries({ queryKey: ["settings"] });
+      qc.invalidateQueries({ queryKey: queryKeys.settings });
     },
-    onError: (_err, _value, previous) => {
+    onError: (err, _value, previous) => {
       setReplaceLookback(previous ?? "0");
-      toast.error("Failed to save the replacement window");
+      toast.error("Failed to save the replacement window", {
+        description: apiErrorMessage(err),
+      });
     },
   });
 
@@ -144,17 +176,18 @@ export function SettingsContent() {
     mutationFn: () =>
       api.updateSettings({
         notify_enabled: notifyEnabled,
+        notify_job_failed: notifyJobFailed,
         notify_delay_seconds: notifyDelay,
         notify_webhook_url: notifyWebhookUrl.trim(),
         notify_webhook_format: notifyWebhookFormat,
       }),
     onSuccess: (updated) => {
       toast.success("Notification settings saved");
-      qc.setQueryData<Settings>(["settings"], updated);
+      qc.setQueryData<Settings>(queryKeys.settings, updated);
     },
-    onError: (err: Error) =>
+    onError: (err) =>
       toast.error("Failed to save notification settings", {
-        description: err.message,
+        description: apiErrorMessage(err),
       }),
   });
 
@@ -165,27 +198,32 @@ export function SettingsContent() {
         notify_webhook_format: notifyWebhookFormat,
       }),
     onSuccess: () => toast.success("Test notification sent"),
-    onError: (err: Error) =>
-      toast.error("Test notification failed", { description: err.message }),
+    onError: (err) =>
+      toast.error("Test notification failed", {
+        description: apiErrorMessage(err),
+      }),
   });
 
   const clockFormatMutation = useMutation({
     mutationFn: (value: ClockFormat) =>
       api.updateSettings({ clock_format: value }),
     onMutate: (value: ClockFormat) => {
-      const previous = qc.getQueryData<Settings>(["settings"]);
+      const previous = qc.getQueryData<Settings>(queryKeys.settings);
       if (previous) {
-        qc.setQueryData<Settings>(["settings"], {
+        qc.setQueryData<Settings>(queryKeys.settings, {
           ...previous,
           clock_format: value,
         });
       }
       return previous;
     },
-    onSuccess: (updated) => qc.setQueryData<Settings>(["settings"], updated),
-    onError: (_err, _value, previous) => {
-      if (previous) qc.setQueryData<Settings>(["settings"], previous);
-      toast.error("Failed to save clock format");
+    onSuccess: (updated) =>
+      qc.setQueryData<Settings>(queryKeys.settings, updated),
+    onError: (err, _value, previous) => {
+      if (previous) qc.setQueryData<Settings>(queryKeys.settings, previous);
+      toast.error("Failed to save clock format", {
+        description: apiErrorMessage(err),
+      });
     },
   });
 
@@ -197,14 +235,12 @@ export function SettingsContent() {
           ? "Removed 1 missing file"
           : `Removed ${result.deleted} missing files`,
       );
-      qc.invalidateQueries({ queryKey: ["settings"] });
-      qc.invalidateQueries({ queryKey: ["stats"] });
-      qc.invalidateQueries({ queryKey: ["files"] });
-      qc.invalidateQueries({ queryKey: ["library"] });
-      qc.invalidateQueries({ queryKey: ["browse"] });
-      qc.invalidateQueries({ queryKey: ["events"] });
+      void invalidateMissingFiles(qc);
     },
-    onError: () => toast.error("Failed to remove missing files"),
+    onError: (err) =>
+      toast.error("Failed to remove missing files", {
+        description: apiErrorMessage(err),
+      }),
   });
 
   const credMutation = useMutation({
@@ -215,22 +251,27 @@ export function SettingsContent() {
       setCredPassword("");
       setCredConfirm("");
     },
-    onError: () => toast.error("Failed to update credentials"),
+    onError: (err) =>
+      toast.error("Failed to update credentials", {
+        description: apiErrorMessage(err),
+      }),
   });
 
   const refreshMetaMutation = useMutation({
     mutationFn: () => api.refreshMetadata(),
     onSuccess: () => toast.success("Metadata refresh queued"),
-    onError: () => toast.error("Refresh failed"),
+    onError: (err) =>
+      toast.error("Refresh failed", { description: apiErrorMessage(err) }),
   });
 
   const deleteProfileMutation = useMutation({
     mutationFn: (id: number) => api.deleteProfile(id),
     onSuccess: () => {
       toast.success("Profile deleted");
-      qc.invalidateQueries({ queryKey: ["profiles"] });
+      void invalidateProfiles(qc);
     },
-    onError: () => toast.error("Delete failed"),
+    onError: (err) =>
+      toast.error("Delete failed", { description: apiErrorMessage(err) }),
   });
 
   const defaultProfileMutation = useMutation({
@@ -238,9 +279,12 @@ export function SettingsContent() {
       api.updateProfile(id, { ...profile, is_default: true }),
     onSuccess: (profile) => {
       toast.success(`"${profile.name}" is now the default`);
-      qc.invalidateQueries({ queryKey: ["profiles"] });
+      void invalidateProfiles(qc);
     },
-    onError: () => toast.error("Failed to update default profile"),
+    onError: (err) =>
+      toast.error("Failed to update default profile", {
+        description: apiErrorMessage(err),
+      }),
   });
 
   const [profileDialog, setProfileDialog] = useState<{
@@ -262,20 +306,7 @@ export function SettingsContent() {
 
   return (
     <>
-      <div
-        className="flex items-center gap-4 px-4 py-3.5 border-b border-line sm:px-7 sm:py-5"
-        style={{
-          background: "rgba(22,22,22,.82)",
-          backdropFilter: "blur(10px)",
-        }}
-      >
-        <div>
-          <div className="text-title font-bold tracking-tight">Settings</div>
-          <div className="text-sm text-muted-fg mt-px">
-            Changes apply live — no restart
-          </div>
-        </div>
-      </div>
+      <PageHeader title="Settings" subtitle="Changes apply live — no restart" />
 
       <div className="px-4 py-6 w-full pb-14 sm:px-7 sm:py-7">
         <div className="grid grid-cols-2 gap-5 mb-5 max-sm:grid-cols-1">
@@ -336,6 +367,8 @@ export function SettingsContent() {
         <NotificationsPanel
           enabled={notifyEnabled}
           onEnabledChange={setNotifyEnabled}
+          jobFailed={notifyJobFailed}
+          onJobFailedChange={setNotifyJobFailed}
           delaySeconds={notifyDelay}
           onDelaySecondsChange={setNotifyDelay}
           webhookUrl={notifyWebhookUrl}

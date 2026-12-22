@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -76,12 +77,25 @@ func encodeArgs(opts Options) []string {
 		"-crf", strconv.Itoa(opts.CRF),
 		"-preset", opts.Preset,
 	)
+	if encoder == DefaultEncoder && isMP4Family(opts.OutputPath) {
+		args = append(args, "-tag:v:"+strconv.Itoa(opts.VideoStream), "hvc1")
+	}
 	args = append(args, opts.ExtraArgs...)
 	if opts.Format != "" {
 		args = append(args, "-f", opts.Format)
 	}
 	args = append(args, "-progress", "pipe:1", "-nostats", opts.OutputPath)
 	return args
+}
+
+// isMP4Family reports whether path is a container where ffmpeg would tag HEVC
+// "hev1", which Apple players refuse to decode.
+func isMP4Family(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".mp4", ".m4v", ".mov":
+		return true
+	}
+	return false
 }
 
 // Encode runs opts.Encoder against opts.InputPath, writing to opts.OutputPath. The

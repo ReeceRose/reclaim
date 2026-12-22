@@ -220,7 +220,7 @@ Set `RESET_AUTH=true`, restart once, complete setup again, then **remove** `RESE
 
 ### ffmpeg version
 
-The image ships ffmpeg from Alpine 3.21 (currently `6.1.2-r1`), pinned in the [`Dockerfile`](../Dockerfile). Rebuild the image to pick up a deliberate ffmpeg bump.
+The image ships ffmpeg from Alpine 3.22 (currently `6.1.2-r2`), pinned in the [`Dockerfile`](../Dockerfile). Rebuild the image to pick up a deliberate ffmpeg bump.
 
 ---
 

@@ -20,9 +20,12 @@ import { useQueryParams } from "@/hooks/use-query-params";
 import { useTableColumns } from "@/hooks/use-table-columns";
 import { api, tmdbImageURL } from "@/lib/api";
 import { formatBytes, formatInt } from "@/lib/format";
+import { apiErrorMessage } from "@/lib/query-errors";
+import { invalidateMedia, queryKeys } from "@/lib/query-keys";
 import { cn } from "@/lib/utils";
 import { EditPosterDialog } from "./edit-poster-dialog";
 import { EPISODE_COLUMNS, EPISODES_TABLE_ID } from "./episode-columns";
+import { QueueSeriesButton } from "./queue-series-button";
 import { TvSeasonSection } from "./tv-season-section";
 
 export function TvShowPageContent() {
@@ -36,28 +39,26 @@ export function TvShowPageContent() {
   const [refreshing, setRefreshing] = useState(false);
 
   const { data: showData, isLoading: showLoading } = useQuery({
-    queryKey: ["browse", "show", title],
-    queryFn: async () => {
-      if (!title) return null;
-      const result = await api.groupedFiles({
-        library_type: LIBRARY_TYPE.TV,
-        search: title,
-        limit: 10,
-      });
-      return result.series.find((s) => s.title === title) ?? null;
+    queryKey: queryKeys.show(title),
+    queryFn: async ({ signal }) => {
+      const result = await api.groupedFiles(
+        { library_type: LIBRARY_TYPE.TV, series: title, limit: 1 },
+        { signal },
+      );
+      return result.series[0] ?? null;
     },
     enabled: Boolean(title),
   });
 
   const { data: metadata } = useQuery({
-    queryKey: ["metadata", title],
-    queryFn: () => api.getMetadata(title),
+    queryKey: queryKeys.metadata(title),
+    queryFn: ({ signal }) => api.getMetadata(title, { signal }),
     enabled: Boolean(title),
   });
 
   const { data: seasonsData, isLoading: seasonsLoading } = useQuery({
-    queryKey: ["browse", "seasons", title],
-    queryFn: () => api.groupedFileSeasons(title),
+    queryKey: queryKeys.showSeasons(title),
+    queryFn: ({ signal }) => api.groupedFileSeasons(title, { signal }),
     enabled: Boolean(title) && Boolean(showData),
   });
 
@@ -72,17 +73,10 @@ export function TvShowPageContent() {
     mutationFn: () => api.rescanFiles(allEpisodeIds),
     onSuccess: () => {
       toast.success(`${showData?.title ?? "Show"} rescanned`);
-      void queryClient.invalidateQueries({
-        queryKey: ["browse", "show", title],
-      });
-      void queryClient.invalidateQueries({
-        queryKey: ["browse", "seasons", title],
-      });
-      void queryClient.invalidateQueries({
-        queryKey: ["browse", "episodes", title],
-      });
+      void invalidateMedia(queryClient);
     },
-    onError: () => toast.error("Rescan failed"),
+    onError: (err) =>
+      toast.error("Rescan failed", { description: apiErrorMessage(err) }),
   });
   const isRescanning = useIsMutating({ mutationKey: rescanMutationKey }) > 0;
 
@@ -91,22 +85,25 @@ export function TvShowPageContent() {
   const posterURL = tmdbImageURL(posterPath, "w342");
   const backdropURL = tmdbImageURL(backdropPath, "w1280");
 
+  async function refreshQueries() {
+    await Promise.all([
+      invalidateMedia(queryClient),
+      queryClient.invalidateQueries({ queryKey: queryKeys.metadata(title) }),
+    ]);
+  }
+
   async function handleRefresh() {
     setRefreshing(true);
     try {
       await api.refreshMetadata(title, "tv");
-      await queryClient.invalidateQueries({
-        queryKey: ["browse", "show", title],
+      await refreshQueries();
+    } catch (err) {
+      toast.error("Metadata refresh failed", {
+        description: apiErrorMessage(err),
       });
-      await queryClient.invalidateQueries({ queryKey: ["metadata", title] });
     } finally {
       setRefreshing(false);
     }
-  }
-
-  function handleSaved() {
-    void queryClient.invalidateQueries({ queryKey: ["browse", "show", title] });
-    void queryClient.invalidateQueries({ queryKey: ["metadata", title] });
   }
 
   if (!title) {
@@ -208,7 +205,7 @@ export function TvShowPageContent() {
         />
 
         <div className="relative">
-          <div className="flex items-center justify-between mb-3">
+          <div className="flex items-center justify-between gap-2 flex-wrap mb-3">
             <Link
               href={BROWSE_ROUTES.ROOT(view)}
               className="inline-flex items-center gap-1 text-xs text-muted-dim hover:text-text transition-colors cursor-pointer"
@@ -226,7 +223,13 @@ export function TvShowPageContent() {
               Browse
             </Link>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              <QueueSeriesButton
+                series={title}
+                eligibleCount={showData.eligible_count}
+                savings={showData.predicted_savings_bytes}
+                label="Queue show"
+              />
               <ColumnOptions
                 table={table}
                 variant="ghost"
@@ -422,10 +425,12 @@ export function TvShowPageContent() {
       <EditPosterDialog
         open={editOpen}
         onOpenChange={setEditOpen}
-        showTitle={title}
+        key={title}
+        metadataKey={title}
+        mediaType="tv"
         currentPosterPath={posterPath}
         currentBackdropPath={backdropPath}
-        onSaved={handleSaved}
+        onSaved={() => void refreshQueries()}
       />
     </div>
   );

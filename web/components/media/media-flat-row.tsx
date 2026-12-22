@@ -5,6 +5,7 @@ import { ColumnCells } from "@/components/table/column-cells";
 import { Checkbox } from "@/components/ui/checkbox";
 import type { IdToggleHandler } from "@/hooks/use-id-selection";
 import type { MediaFile } from "@/lib/api";
+import { baseName } from "@/lib/format";
 import type { ColumnDef } from "@/lib/table-columns";
 import { cn } from "@/lib/utils";
 import { isQueueable, queueBlockReason } from "./candidate-state";
@@ -34,6 +35,8 @@ export function MediaFlatRow<S extends string>({
   const missing = item.status === "missing";
   return (
     <div
+      role="row"
+      aria-rowindex={index + 2}
       className={cn(
         FLAT_ROW_CLASS,
         "relative border-b border-line-soft hover:bg-surface-2 transition-colors",
@@ -49,6 +52,7 @@ export function MediaFlatRow<S extends string>({
         aria-hidden
       />
       <div
+        role="cell"
         className="relative z-10 w-11 flex justify-center shrink-0"
         data-tooltip={
           gateSelection
@@ -61,6 +65,7 @@ export function MediaFlatRow<S extends string>({
         <Checkbox
           checked={selected}
           disabled={!queueable}
+          aria-label={`Select ${baseName(item.path)}`}
           onClick={(e) => {
             e.stopPropagation();
             if (queueable) onToggle(item.id, index, e.shiftKey, orderedIds);

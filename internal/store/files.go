@@ -19,6 +19,7 @@ const (
 	CandidateStateQueued           CandidateState = "queued"
 	CandidateStateCompleted        CandidateState = "completed"
 	CandidateStateMissing          CandidateState = "missing"
+	CandidateStateNoSavings        CandidateState = "no_savings"
 )
 
 // FileSort selects the ordering of the all-files Library page.
@@ -119,7 +120,7 @@ const candidateStateLegacyAlreadyHEVC CandidateState = "already_hevc"
 func candidateStateClause(state string) (string, error) {
 	switch CandidateState(state) {
 	case CandidateStateCandidate:
-		return "status = 'active' AND is_efficient_codec = 0 AND probe_error IS NULL AND video_codec IS NOT NULL AND " + jobExclusionSQL, nil
+		return candidateSQL, nil
 	case CandidateStateAlreadyEfficient, candidateStateLegacyAlreadyHEVC:
 		return "status = 'active' AND probe_error IS NULL AND is_efficient_codec = 1 AND " + jobExclusionSQL, nil
 	case CandidateStateProbeFailed:
@@ -141,6 +142,16 @@ func candidateStateClause(state string) (string, error) {
 			SELECT 1 FROM transcode_jobs j
 			WHERE j.media_file_id = media_files.id
 			  AND j.status = 'completed'
+		)`, nil
+	case CandidateStateNoSavings:
+		return `status = 'active' AND probe_error IS NULL AND NOT EXISTS (
+			SELECT 1 FROM transcode_jobs j
+			WHERE j.media_file_id = media_files.id
+			  AND j.status IN ('queued', 'running', 'verifying', 'completed')
+		) AND EXISTS (
+			SELECT 1 FROM transcode_jobs j
+			WHERE j.media_file_id = media_files.id
+			  AND j.status = 'skipped' AND j.original_size_bytes = media_files.size_bytes
 		)`, nil
 	case CandidateStateMissing:
 		return "status = 'missing'", nil
@@ -345,10 +356,11 @@ func (m *Media) CandidateStates(ctx context.Context, files []MediaFile) (map[int
 		}
 
 		rows, err := m.r.QueryContext(ctx, `
-			SELECT media_file_id, status
-			FROM transcode_jobs
-			WHERE media_file_id IN (`+strings.Join(placeholders, ",")+`)
-			  AND status IN ('queued', 'running', 'verifying', 'completed')`,
+			SELECT j.media_file_id, j.status
+			FROM transcode_jobs j JOIN media_files m ON m.id = j.media_file_id
+			WHERE j.media_file_id IN (`+strings.Join(placeholders, ",")+`)
+			  AND (j.status IN ('queued', 'running', 'verifying', 'completed')
+			    OR (j.status = 'skipped' AND j.original_size_bytes = m.size_bytes))`,
 			args...,
 		)
 		if err != nil {
@@ -374,13 +386,18 @@ func scanJobStates(rows *sql.Rows, jobStates map[int64]CandidateState) error {
 		if err := rows.Scan(&id, &status); err != nil {
 			return err
 		}
-		if status == "completed" {
+		switch status {
+		case "skipped":
 			if _, exists := jobStates[id]; !exists {
+				jobStates[id] = CandidateStateNoSavings
+			}
+		case "completed":
+			if jobStates[id] != CandidateStateQueued {
 				jobStates[id] = CandidateStateCompleted
 			}
-			continue
+		default:
+			jobStates[id] = CandidateStateQueued
 		}
-		jobStates[id] = CandidateStateQueued
 	}
 	return rows.Err()
 }
@@ -416,12 +433,7 @@ type TVSeriesRow struct {
 	PredictedSavingsBytes int64
 }
 
-const tvEligibleExpr = `status = 'active' AND is_efficient_codec = 0 AND probe_error IS NULL AND video_codec IS NOT NULL
-		AND NOT EXISTS (
-			SELECT 1 FROM transcode_jobs j
-			WHERE j.media_file_id = media_files.id
-			  AND j.status IN ('queued', 'running', 'verifying', 'completed')
-		)`
+const tvEligibleExpr = candidateSQL
 
 const tvQueuedExpr = `status = 'active' AND EXISTS (
 			SELECT 1 FROM transcode_jobs j
@@ -478,22 +490,58 @@ func tvProgressHaving(p TVProgress) (string, error) {
 // TVGroupFilter narrows the grouped TV browse views.
 type TVGroupFilter struct {
 	Search   string
+	Series   string
 	Progress TVProgress
 }
 
-// TVSeriesGroups returns one page of TV series summaries ordered alphabetically.
-// It uses a single GROUP BY query so it is O(1) regardless of library size.
-func (m *Media) TVSeriesGroups(ctx context.Context, f TVGroupFilter, limit, offset int) ([]TVSeriesRow, error) {
-	if limit <= 0 {
-		limit = defaultFileLimit
-	}
-
+func tvGroupWhere(f TVGroupFilter) ([]string, []any) {
 	where := []string{"library_type = 'tv'", "series_title IS NOT NULL", "series_title != ''"}
 	var args []any
+	if f.Series != "" {
+		where = append(where, "series_title = ?")
+		args = append(args, f.Series)
+	}
 	if s := strings.TrimSpace(f.Search); s != "" {
 		where = append(where, "LOWER(series_title) LIKE '%' || LOWER(?) || '%'")
 		args = append(args, s)
 	}
+	return where, args
+}
+
+type TVSeriesSort string
+
+const (
+	SeriesSortTitleAsc     TVSeriesSort = "title_asc"
+	SeriesSortSizeDesc     TVSeriesSort = "size_desc"
+	SeriesSortSavingsDesc  TVSeriesSort = "savings_desc"
+	SeriesSortEpisodesDesc TVSeriesSort = "episodes_desc"
+)
+
+var seriesOrderClauses = map[TVSeriesSort]string{
+	SeriesSortTitleAsc:     "LOWER(series_title), series_title",
+	SeriesSortSizeDesc:     "total_bytes DESC, LOWER(series_title), series_title",
+	SeriesSortSavingsDesc:  "predicted_savings_bytes DESC, LOWER(series_title), series_title",
+	SeriesSortEpisodesDesc: "file_count DESC, LOWER(series_title), series_title",
+}
+
+func ValidSeriesSort(v TVSeriesSort) bool {
+	_, ok := seriesOrderClauses[v]
+	return ok
+}
+
+// TVSeriesGroups returns one page of TV series summaries in the given order.
+// It uses a single GROUP BY query so it is O(1) regardless of library size.
+func (m *Media) TVSeriesGroups(ctx context.Context, f TVGroupFilter, sort TVSeriesSort, limit, offset int) ([]TVSeriesRow, error) {
+	if limit <= 0 {
+		limit = defaultFileLimit
+	}
+
+	order, ok := seriesOrderClauses[sort]
+	if !ok {
+		order = seriesOrderClauses[SeriesSortTitleAsc]
+	}
+
+	where, args := tvGroupWhere(f)
 	having, err := tvProgressHaving(f.Progress)
 	if err != nil {
 		return nil, err
@@ -515,7 +563,7 @@ func (m *Media) TVSeriesGroups(ctx context.Context, f TVGroupFilter, limit, offs
 		FROM media_files
 		WHERE ` + strings.Join(where, " AND ") + `
 		GROUP BY series_title` + having + `
-		ORDER BY LOWER(series_title)
+		ORDER BY ` + order + `
 		LIMIT ? OFFSET ?`
 	args = append(args, limit, offset)
 
@@ -580,12 +628,8 @@ func (m *Media) TVSeasonsAcrossShows(ctx context.Context, f TVGroupFilter, sort 
 		limit = defaultFileLimit
 	}
 
-	where := []string{"library_type = 'tv'", "series_title IS NOT NULL", "series_title != ''", "season_number IS NOT NULL"}
-	var args []any
-	if s := strings.TrimSpace(f.Search); s != "" {
-		where = append(where, "LOWER(series_title) LIKE '%' || LOWER(?) || '%'")
-		args = append(args, s)
-	}
+	where, args := tvGroupWhere(f)
+	where = append(where, "season_number IS NOT NULL")
 	having, err := tvProgressHaving(f.Progress)
 	if err != nil {
 		return nil, err
@@ -636,12 +680,8 @@ func (m *Media) TVSeasonsAcrossShows(ctx context.Context, f TVGroupFilter, sort 
 // CountTVSeasonsAcrossShows returns the total number of (series, season) pairs
 // matching the search, for pagination.
 func (m *Media) CountTVSeasonsAcrossShows(ctx context.Context, f TVGroupFilter) (int64, error) {
-	where := []string{"library_type = 'tv'", "series_title IS NOT NULL", "series_title != ''", "season_number IS NOT NULL"}
-	var args []any
-	if s := strings.TrimSpace(f.Search); s != "" {
-		where = append(where, "LOWER(series_title) LIKE '%' || LOWER(?) || '%'")
-		args = append(args, s)
-	}
+	where, args := tvGroupWhere(f)
+	where = append(where, "season_number IS NOT NULL")
 	having, err := tvProgressHaving(f.Progress)
 	if err != nil {
 		return 0, err
@@ -730,12 +770,7 @@ func (m *Media) TVShowSeasons(ctx context.Context, seriesTitle string) ([]TVSeas
 
 // CountTVSeries returns the total number of distinct TV series matching the filter.
 func (m *Media) CountTVSeries(ctx context.Context, f TVGroupFilter) (int64, error) {
-	where := []string{"library_type = 'tv'", "series_title IS NOT NULL", "series_title != ''"}
-	var args []any
-	if s := strings.TrimSpace(f.Search); s != "" {
-		where = append(where, "LOWER(series_title) LIKE '%' || LOWER(?) || '%'")
-		args = append(args, s)
-	}
+	where, args := tvGroupWhere(f)
 	having, err := tvProgressHaving(f.Progress)
 	if err != nil {
 		return 0, err

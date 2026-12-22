@@ -4,26 +4,28 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { toast } from "sonner";
 import { type AppEvent, type ScanProgress, wsURL } from "@/lib/api";
+import {
+  invalidateAfterReconnect,
+  invalidateJobs,
+  invalidateMedia,
+  invalidateMissingFiles,
+  queryKeys,
+} from "@/lib/query-keys";
 
 const SCAN_EVENTS = new Set(["scan_started", "scan_completed", "scan_failed"]);
-const JOB_MUTATE_EVENTS = new Set([
+const JOB_EVENTS = new Set([
+  "job_started",
   "jobs_queued",
   "jobs_reordered",
   "job_completed",
   "job_failed",
   "job_cancelled",
+  "job_skipped",
 ]);
 
 const MIN_DELAY_MS = 1_000;
 const MAX_DELAY_MS = 30_000;
-const SCAN_POLL_MS = 2_000;
-
-function invalidateScanData(qc: ReturnType<typeof useQueryClient>) {
-  qc.invalidateQueries({ queryKey: ["stats"] });
-  qc.invalidateQueries({ queryKey: ["candidates"] });
-  qc.invalidateQueries({ queryKey: ["library"] });
-  qc.invalidateQueries({ queryKey: ["browse"] });
-}
+const SCAN_POLL_MS = 10_000;
 
 export function useWS() {
   const qc = useQueryClient();
@@ -41,7 +43,10 @@ export function useWS() {
 
     function startScanPoll() {
       if (scanPollTimer) return;
-      scanPollTimer = setInterval(() => invalidateScanData(qc), SCAN_POLL_MS);
+      scanPollTimer = setInterval(
+        () => void invalidateMedia(qc, { cancelRefetch: false }),
+        SCAN_POLL_MS,
+      );
     }
 
     function stopScanPoll() {
@@ -51,7 +56,7 @@ export function useWS() {
     }
 
     function setConnected(connected: boolean) {
-      qc.setQueryData(["ws_connected"], connected);
+      qc.setQueryData(queryKeys.wsConnected, connected);
     }
 
     function connect() {
@@ -61,12 +66,9 @@ export function useWS() {
         delay = MIN_DELAY_MS;
         setConnected(true);
         if (hasConnected) {
-          qc.invalidateQueries({ queryKey: ["jobs"] });
-          qc.invalidateQueries({ queryKey: ["stats"] });
-          qc.invalidateQueries({ queryKey: ["candidates"] });
-          qc.invalidateQueries({ queryKey: ["library"] });
-          qc.invalidateQueries({ queryKey: ["browse"] });
-          qc.invalidateQueries({ queryKey: ["events"] });
+          qc.setQueryData(queryKeys.scanning, false);
+          qc.setQueryData(queryKeys.scanProgress, null);
+          void invalidateAfterReconnect(qc);
         }
         hasConnected = true;
       };
@@ -83,16 +85,16 @@ export function useWS() {
 
         if (SCAN_EVENTS.has(event)) {
           const scanning = event === "scan_started";
-          qc.setQueryData(["scanning"], scanning);
+          qc.setQueryData(queryKeys.scanning, scanning);
           if (scanning) {
-            qc.setQueryData(["scan_progress"], null);
+            qc.setQueryData(queryKeys.scanProgress, null);
           }
           if (scanning) {
             startScanPoll();
           } else {
             stopScanPoll();
           }
-          invalidateScanData(qc);
+          void invalidateMedia(qc);
           if (event === "scan_completed") {
             const d = data as
               | {
@@ -130,45 +132,55 @@ export function useWS() {
             toast.error("Scan failed", { description: d?.error });
           }
         } else if (event === "scan_progress") {
-          qc.setQueryData(["scanning"], true);
+          qc.setQueryData(queryKeys.scanning, true);
           qc.setQueryData<ScanProgress>(
-            ["scan_progress"],
+            queryKeys.scanProgress,
             data as ScanProgress,
           );
           startScanPoll();
-        } else if (event === "job_started" || JOB_MUTATE_EVENTS.has(event)) {
-          qc.invalidateQueries({ queryKey: ["jobs"] });
-          if (JOB_MUTATE_EVENTS.has(event)) {
-            qc.invalidateQueries({ queryKey: ["candidates"] });
-            qc.invalidateQueries({ queryKey: ["library"] });
-            qc.invalidateQueries({ queryKey: ["stats"] });
+        } else if (JOB_EVENTS.has(event)) {
+          const jobID = (data as { job_id?: number } | undefined)?.job_id;
+          if (jobID != null) {
+            qc.setQueryData<Record<number, number>>(
+              queryKeys.jobProgress,
+              (prev) => {
+                if (!prev || !(jobID in prev)) return prev;
+                const { [jobID]: _, ...rest } = prev;
+                return rest;
+              },
+            );
           }
+          void invalidateJobs(qc);
         } else if (event === "queue_pause_changed") {
-          qc.invalidateQueries({ queryKey: ["settings"] });
-          qc.invalidateQueries({ queryKey: ["jobs"] });
+          qc.invalidateQueries({ queryKey: queryKeys.settings });
+          qc.invalidateQueries({ queryKey: queryKeys.jobs });
         } else if (event === "job_progress") {
           const { job_id, percent } = data as {
             job_id: number;
             percent: number;
           };
-          qc.setQueryData<Record<number, number>>(["job_progress"], (prev) => ({
-            ...(prev ?? {}),
-            [job_id]: percent,
-          }));
+          qc.setQueryData<Record<number, number>>(
+            queryKeys.jobProgress,
+            (prev) => ({
+              ...(prev ?? {}),
+              [job_id]: percent,
+            }),
+          );
         } else if (event === "event_created") {
           const newEvent = data as AppEvent;
-          qc.setQueryData<{ items: AppEvent[] }>(["events"], (prev) => ({
-            items: [newEvent, ...(prev?.items ?? [])].slice(0, 200),
-          }));
+          qc.setQueryData<{ items: AppEvent[] }>(
+            queryKeys.events,
+            (prev) =>
+              prev && { items: [newEvent, ...prev.items].slice(0, 200) },
+          );
           if (newEvent.type === "missing_pruned") {
-            invalidateScanData(qc);
-            qc.invalidateQueries({ queryKey: ["files"] });
-            qc.invalidateQueries({ queryKey: ["settings"] });
-          } else if (newEvent.type === "candidates_added") {
-            // Files picked up by the watcher between scans land here with no
-            // scan event to refresh the lists they belong in.
-            invalidateScanData(qc);
-            qc.invalidateQueries({ queryKey: ["files"] });
+            void invalidateMissingFiles(qc);
+          } else if (
+            newEvent.type === "candidates_added" ||
+            newEvent.type === "file_superseded" ||
+            newEvent.type === "file_replaced"
+          ) {
+            void invalidateMedia(qc);
           }
         }
       };
@@ -178,6 +190,7 @@ export function useWS() {
       };
 
       ws.onclose = () => {
+        stopScanPoll();
         if (!alive) return;
         setConnected(false);
         reconnectTimer = setTimeout(() => {

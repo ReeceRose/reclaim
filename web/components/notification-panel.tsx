@@ -1,7 +1,9 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import Link from "next/link";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { BROWSE_ROUTES } from "@/app/(app)/browse/browse";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -20,6 +22,8 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { type AppEvent, api } from "@/lib/api";
 import { relativeTime } from "@/lib/format";
+import { queryKeys } from "@/lib/query-keys";
+import { eventFileID } from "@/lib/queue";
 
 const WATERMARK_KEY = "reclaim_last_seen_event_id";
 
@@ -28,6 +32,19 @@ const SEVERITY_DOT: Record<string, string> = {
   warn: "bg-yellow-400",
   error: "bg-(--red)",
 };
+
+const SEVERITY_LABEL: Record<string, string> = {
+  info: "Info",
+  warn: "Warning",
+  error: "Error",
+};
+
+const WATERMARK_EVENT = "reclaim:watermark";
+
+function writeWatermark(id: number) {
+  localStorage.setItem(WATERMARK_KEY, String(id));
+  window.dispatchEvent(new Event(WATERMARK_EVENT));
+}
 
 function parseVerification(raw: unknown): Record<string, unknown> | null {
   if (typeof raw === "string") {
@@ -57,6 +74,7 @@ function ExpandableMetadata({
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
         className="text-xs text-muted-dim hover:text-muted-fg transition-colors"
       >
         {open ? "▾ Hide details" : "▸ Show details"}
@@ -77,13 +95,16 @@ function ExpandableMetadata({
 
 function EventRow({
   event,
+  onNavigate,
   onDelete,
   deleting,
 }: {
   event: AppEvent;
+  onNavigate: () => void;
   onDelete: (id: number) => void;
   deleting: boolean;
 }) {
+  const fileID = eventFileID(event);
   return (
     <div className="group flex gap-3 px-6 py-3.5 border-b border-line-soft last:border-0">
       <div className="pt-1.5 shrink-0">
@@ -94,7 +115,20 @@ function EventRow({
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline justify-between gap-2">
           <p className="min-w-0 text-sm leading-snug text-text wrap-anywhere">
-            {event.message}
+            <span className="sr-only">
+              {SEVERITY_LABEL[event.severity] ?? event.severity}:{" "}
+            </span>
+            {fileID === null ? (
+              event.message
+            ) : (
+              <Link
+                href={BROWSE_ROUTES.FILE(fileID)}
+                onClick={onNavigate}
+                className="rounded-sm outline-none hover:text-brand focus-visible:ring-2 focus-visible:ring-brand"
+              >
+                {event.message}
+              </Link>
+            )}
           </p>
           <div className="flex items-center gap-1 shrink-0">
             <span className="text-xs text-muted-dim whitespace-nowrap">
@@ -204,7 +238,7 @@ function ClearAllDialog({
 export function NotificationPanel({ open, onOpenChange }: Props) {
   const qc = useQueryClient();
   const { data, isLoading } = useQuery({
-    queryKey: ["events"],
+    queryKey: queryKeys.events,
     queryFn: () => api.events({ limit: 50 }),
     staleTime: 30_000,
   });
@@ -215,40 +249,40 @@ export function NotificationPanel({ open, onOpenChange }: Props) {
   const deleteMutation = useMutation({
     mutationFn: (id: number) => api.deleteEvent(id),
     onMutate: async (id) => {
-      await qc.cancelQueries({ queryKey: ["events"] });
-      const prev = qc.getQueryData<{ items: AppEvent[] }>(["events"]);
-      qc.setQueryData<{ items: AppEvent[] }>(["events"], (old) => ({
+      await qc.cancelQueries({ queryKey: queryKeys.events });
+      const prev = qc.getQueryData<{ items: AppEvent[] }>(queryKeys.events);
+      qc.setQueryData<{ items: AppEvent[] }>(queryKeys.events, (old) => ({
         items: (old?.items ?? []).filter((e) => e.id !== id),
       }));
       return { prev };
     },
     onError: (_err, _id, ctx) => {
-      if (ctx?.prev) qc.setQueryData(["events"], ctx.prev);
+      if (ctx?.prev) qc.setQueryData(queryKeys.events, ctx.prev);
     },
-    onSettled: () => qc.invalidateQueries({ queryKey: ["events"] }),
+    onSettled: () => qc.invalidateQueries({ queryKey: queryKeys.events }),
   });
 
   const clearMutation = useMutation({
     mutationFn: () => api.clearEvents(),
     onMutate: async () => {
-      await qc.cancelQueries({ queryKey: ["events"] });
-      const prev = qc.getQueryData<{ items: AppEvent[] }>(["events"]);
-      qc.setQueryData<{ items: AppEvent[] }>(["events"], { items: [] });
-      localStorage.setItem(WATERMARK_KEY, "0");
+      await qc.cancelQueries({ queryKey: queryKeys.events });
+      const prev = qc.getQueryData<{ items: AppEvent[] }>(queryKeys.events);
+      qc.setQueryData<{ items: AppEvent[] }>(queryKeys.events, { items: [] });
+      writeWatermark(0);
       return { prev };
     },
     onError: (_err, _vars, ctx) => {
-      if (ctx?.prev) qc.setQueryData(["events"], ctx.prev);
+      if (ctx?.prev) qc.setQueryData(queryKeys.events, ctx.prev);
     },
     onSuccess: () => setClearDialogOpen(false),
-    onSettled: () => qc.invalidateQueries({ queryKey: ["events"] }),
+    onSettled: () => qc.invalidateQueries({ queryKey: queryKeys.events }),
   });
 
   // Update watermark when panel opens
   useEffect(() => {
     if (!open || events.length === 0) return;
     const maxId = Math.max(...events.map((e) => e.id));
-    localStorage.setItem(WATERMARK_KEY, String(maxId));
+    writeWatermark(maxId);
   }, [open, events]);
 
   return (
@@ -293,6 +327,7 @@ export function NotificationPanel({ open, onOpenChange }: Props) {
                 <EventRow
                   key={event.id}
                   event={event}
+                  onNavigate={() => onOpenChange(false)}
                   onDelete={(id) => deleteMutation.mutate(id)}
                   deleting={deleteMutation.isPending}
                 />
@@ -314,7 +349,11 @@ export function NotificationPanel({ open, onOpenChange }: Props) {
 
 function subscribeWatermark(callback: () => void): () => void {
   window.addEventListener("storage", callback);
-  return () => window.removeEventListener("storage", callback);
+  window.addEventListener(WATERMARK_EVENT, callback);
+  return () => {
+    window.removeEventListener("storage", callback);
+    window.removeEventListener(WATERMARK_EVENT, callback);
+  };
 }
 
 function readWatermark(): number {

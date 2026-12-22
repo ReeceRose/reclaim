@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 )
 
 type TranscodeProfile struct {
@@ -16,6 +17,9 @@ type TranscodeProfile struct {
 	Preset    string
 	ExtraArgs *string
 	IsDefault bool
+	// Deleted marks a profile removed after jobs had used it. The row is kept for
+	// those jobs and is absent from List and GetDefault.
+	Deleted bool
 }
 
 type Profiles struct {
@@ -23,7 +27,7 @@ type Profiles struct {
 }
 
 func (p *Profiles) List(ctx context.Context) ([]TranscodeProfile, error) {
-	rows, err := p.r.QueryContext(ctx, profileQ+" ORDER BY is_default DESC, id")
+	rows, err := p.r.QueryContext(ctx, profileQ+" WHERE deleted_at IS NULL ORDER BY is_default DESC, id")
 	if err != nil {
 		return nil, err
 	}
@@ -45,7 +49,7 @@ func (p *Profiles) GetByID(ctx context.Context, id int64) (*TranscodeProfile, er
 }
 
 func (p *Profiles) GetDefault(ctx context.Context) (*TranscodeProfile, error) {
-	return scanProfile(p.r.QueryRowContext(ctx, profileQ+" WHERE is_default = 1 LIMIT 1"))
+	return scanProfile(p.r.QueryRowContext(ctx, profileQ+" WHERE is_default = 1 AND deleted_at IS NULL LIMIT 1"))
 }
 
 func (p *Profiles) Create(ctx context.Context, prof *TranscodeProfile) (int64, error) {
@@ -101,12 +105,30 @@ func (p *Profiles) Update(ctx context.Context, prof *TranscodeProfile) error {
 	return tx.Commit()
 }
 
+// Delete removes a profile, or archives it when jobs still reference it.
 func (p *Profiles) Delete(ctx context.Context, id int64) error {
-	_, err := p.w.ExecContext(ctx, "DELETE FROM transcode_profiles WHERE id = ?", id)
-	return err
+	tx, err := p.w.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE transcode_profiles SET deleted_at = ?, is_default = 0
+		WHERE id = ? AND EXISTS (SELECT 1 FROM transcode_jobs WHERE profile_id = ?)`,
+		time.Now().Unix(), id, id,
+	); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		"DELETE FROM transcode_profiles WHERE id = ? AND deleted_at IS NULL", id,
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
-const profileQ = `SELECT id, name, codec, crf, preset, extra_args, is_default FROM transcode_profiles`
+const profileQ = `SELECT id, name, codec, crf, preset, extra_args, is_default, deleted_at FROM transcode_profiles`
 
 // profileCodec stores an unset codec as the default rather than an empty
 // string, so every row names the codec it encodes to.
@@ -122,7 +144,8 @@ const defaultProfileCodec = "hevc"
 func scanProfile(s rowScanner) (*TranscodeProfile, error) {
 	var p TranscodeProfile
 	var isDefault int
-	err := s.Scan(&p.ID, &p.Name, &p.Codec, &p.CRF, &p.Preset, &p.ExtraArgs, &isDefault)
+	var deletedAt sql.NullInt64
+	err := s.Scan(&p.ID, &p.Name, &p.Codec, &p.CRF, &p.Preset, &p.ExtraArgs, &isDefault, &deletedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -130,5 +153,6 @@ func scanProfile(s rowScanner) (*TranscodeProfile, error) {
 		return nil, err
 	}
 	p.IsDefault = isDefault != 0
+	p.Deleted = deletedAt.Valid
 	return &p, nil
 }

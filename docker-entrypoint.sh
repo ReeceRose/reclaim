@@ -3,29 +3,22 @@
 # (PUID/PGID), so the container can write to bind-mounted /movies and /tv
 # without the operator having to chown their whole library to a fixed uid.
 #
-# The target id may already belong to a built-in Alpine account (e.g. gid 100
-# is "users", uid 99 is "nobody") — reuse it by name instead of trying to
-# create a colliding one.
+# The ids are used as numbers and need no matching account in the image.
 set -e
 
 PUID="${PUID:-1000}"
 PGID="${PGID:-1000}"
 
-group_name="$(awk -F: -v gid="$PGID" '$3==gid {print $1; exit}' /etc/group)"
-if [ -z "$group_name" ]; then
-    delgroup reclaim 2>/dev/null || true
-    addgroup -g "$PGID" reclaim
-    group_name=reclaim
-fi
-
-user_name="$(awk -F: -v uid="$PUID" '$3==uid {print $1; exit}' /etc/passwd)"
-if [ -z "$user_name" ]; then
-    deluser reclaim 2>/dev/null || true
-    adduser -D -H -u "$PUID" -G "$group_name" reclaim
-    user_name=reclaim
-fi
+for id in "$PUID" "$PGID"; do
+    case "$id" in
+        '' | *[!0-9]*)
+            echo "PUID and PGID must be numeric ids (got PUID='$PUID' PGID='$PGID')" >&2
+            exit 1
+            ;;
+    esac
+done
 
 mkdir -p /data
-chown -R "$user_name:$group_name" /data
+chown -R "$PUID:$PGID" /data
 
-exec su-exec "$user_name:$group_name" /reclaim
+exec su-exec "$PUID:$PGID" /reclaim

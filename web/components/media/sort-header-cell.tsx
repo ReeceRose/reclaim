@@ -21,27 +21,40 @@ export function SortHeaderCell({
   children: ReactNode;
 }) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      data-tooltip={tooltip}
-      className={cn(
-        "inline-flex items-center gap-0 font-bold uppercase tracking-wider transition-colors",
-        "cursor-pointer bg-transparent border-0 p-0 m-0",
-        align === "right" ? "justify-end" : "justify-start",
-        active
-          ? "text-brand hover:text-brand"
-          : "text-muted-fg hover:text-text",
-        className,
-      )}
+    <div
+      role="columnheader"
+      aria-sort={
+        !active
+          ? "none"
+          : arrow === "↑"
+            ? "ascending"
+            : arrow === "↓"
+              ? "descending"
+              : "other"
+      }
+      className={className}
     >
-      <span>{children}</span>
-      <span
-        aria-hidden
-        className="inline-block w-[0.75em] shrink-0 text-xs leading-none"
+      <button
+        type="button"
+        onClick={onClick}
+        data-tooltip={tooltip}
+        className={cn(
+          "inline-flex items-center gap-0 font-bold uppercase tracking-wider transition-colors",
+          "cursor-pointer bg-transparent border-0 p-0 m-0 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-brand",
+          align === "right" ? "justify-end" : "justify-start",
+          active
+            ? "text-brand hover:text-brand"
+            : "text-muted-fg hover:text-text",
+        )}
       >
-        {arrow ?? ""}
-      </span>
-    </button>
+        <span>{children}</span>
+        <span
+          aria-hidden
+          className="inline-block w-[0.75em] shrink-0 text-xs leading-none"
+        >
+          {arrow ?? ""}
+        </span>
+      </button>
+    </div>
   );
 }

@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"reclaim/internal/config"
@@ -37,6 +38,12 @@ const (
 // errPostSwapCommit marks a DB failure after the filesystem swap succeeded.
 // The job is left in verifying for reconcile to retry CommitEncodeSwap.
 var errPostSwapCommit = errors.New("post-swap db commit failed")
+
+var errSourceChanged = errors.New("the source file changed while it was being encoded, so the newer file was kept")
+
+type FailureNotifier interface {
+	JobFailed(path, reason string)
+}
 
 // Broadcaster is the WS hub slice the worker pushes live progress to. Satisfied
 // by api.Hub; an interface so the worker is testable without a real hub.
@@ -69,6 +76,7 @@ type Worker struct {
 	window liveWindow
 	hub    Broadcaster
 	roots  []string
+	notify FailureNotifier
 
 	encode  EncodeFunc
 	inspect InspectFunc
@@ -94,11 +102,12 @@ type activeJob struct {
 // Option configures a Worker.
 type Option func(*Worker)
 
-func WithEncodeFunc(fn EncodeFunc) Option     { return func(w *Worker) { w.encode = fn } }
-func WithInspectFunc(fn InspectFunc) Option   { return func(w *Worker) { w.inspect = fn } }
-func WithProbeFunc(fn ProbeFunc) Option       { return func(w *Worker) { w.probe = fn } }
-func WithClock(fn func() time.Time) Option    { return func(w *Worker) { w.clock = fn } }
-func WithPollInterval(d time.Duration) Option { return func(w *Worker) { w.pollInterval = d } }
+func WithEncodeFunc(fn EncodeFunc) Option          { return func(w *Worker) { w.encode = fn } }
+func WithInspectFunc(fn InspectFunc) Option        { return func(w *Worker) { w.inspect = fn } }
+func WithProbeFunc(fn ProbeFunc) Option            { return func(w *Worker) { w.probe = fn } }
+func WithFailureNotifier(n FailureNotifier) Option { return func(w *Worker) { w.notify = n } }
+func WithClock(fn func() time.Time) Option         { return func(w *Worker) { w.clock = fn } }
+func WithPollInterval(d time.Duration) Option      { return func(w *Worker) { w.pollInterval = d } }
 func WithProgressDBPeriod(d time.Duration) Option {
 	return func(w *Worker) { w.progressDBPeriod = d }
 }
@@ -229,19 +238,19 @@ func (w *Worker) processJob(ctx context.Context, job *store.TranscodeJob) {
 	file, err := w.store.Media.GetByID(ctx, job.MediaFileID)
 	if err != nil {
 		slog.Error("worker: media file not found", "job", job.ID, "media_file_id", job.MediaFileID, "err", err)
-		w.failJob(ctx, job.ID, "media file not found: "+err.Error(), nil)
+		w.failJob(ctx, job, "", "media file not found: "+err.Error(), nil)
 		return
 	}
 	profile, err := w.store.Profiles.GetByID(ctx, job.ProfileID)
 	if err != nil {
 		slog.Error("worker: profile not found", "job", job.ID, "profile_id", job.ProfileID, "err", err)
-		w.failJob(ctx, job.ID, "profile not found: "+err.Error(), nil)
+		w.failJob(ctx, job, file.Path, "profile not found: "+err.Error(), nil)
 		return
 	}
 	codec := media.NormalizeTargetCodec(profile.Codec)
 	enc, ok := media.EncoderFor(codec)
 	if !ok {
-		w.failJob(ctx, job.ID, fmt.Sprintf("profile %q has unsupported codec %q", profile.Name, profile.Codec), nil)
+		w.failJob(ctx, job, file.Path, fmt.Sprintf("profile %q has unsupported codec %q", profile.Name, profile.Codec), nil)
 		return
 	}
 	if err := w.store.Jobs.SetEncodeSettings(ctx, job.ID, string(codec), profile.Preset, profile.CRF, profile.ExtraArgs); err != nil {
@@ -252,14 +261,23 @@ func (w *Worker) processJob(ctx context.Context, job *store.TranscodeJob) {
 	outPath := media.WithExt(file.Path, ext)
 	if outPath != file.Path {
 		if msg := w.remuxConflict(ctx, outPath); msg != "" {
-			w.failJob(ctx, job.ID, msg, nil)
+			w.failJob(ctx, job, file.Path, msg, nil)
 			return
 		}
 	}
 
+	srcInfo, err := os.Stat(file.Path)
+	if err != nil {
+		w.failJob(ctx, job, file.Path, "read source: "+err.Error(), nil)
+		return
+	}
 	srcInsp, err := w.inspect(ctx, file.Path)
 	if err != nil {
-		w.failJob(ctx, job.ID, "probe source: "+err.Error(), nil)
+		if ctx.Err() != nil {
+			w.requeueInterrupted(ctx, job.ID, "")
+			return
+		}
+		w.failJob(ctx, job, file.Path, "probe source: "+err.Error(), nil)
 		return
 	}
 
@@ -325,9 +343,7 @@ func (w *Worker) processJob(ctx context.Context, job *store.TranscodeJob) {
 		case userCanceled:
 			w.cancelJob(job.ID, tmpPath)
 		case ctx.Err() != nil:
-			// Worker is shutting down: leave the job running for the next boot's
-			// reconcile sweep rather than marking it failed.
-			slog.Warn("worker: shutdown mid-encode; leaving for reconcile", "job", job.ID)
+			w.requeueInterrupted(ctx, job.ID, tmpPath)
 		default:
 			slog.Error("worker: encode failed", "job", job.ID, "path", file.Path, "err", encErr)
 			removeIfExists(tmpPath)
@@ -336,7 +352,7 @@ func (w *Worker) processJob(ctx context.Context, job *store.TranscodeJob) {
 			if cerr := w.store.Jobs.ClearOutputPath(ctx, job.ID); cerr != nil {
 				slog.Error("worker: clear output path", "job", job.ID, "err", cerr)
 			}
-			w.failJob(ctx, job.ID, "encode failed: "+encErr.Error(), nil)
+			w.failJob(ctx, job, file.Path, "encode failed: "+encErr.Error(), nil)
 		}
 		return
 	}
@@ -345,7 +361,7 @@ func (w *Worker) processJob(ctx context.Context, job *store.TranscodeJob) {
 	if err := w.store.Jobs.Transition(ctx, job.ID, string(jobs.StatusRunning), string(jobs.StatusVerifying)); err != nil {
 		slog.Error("worker: transition to verifying", "job", job.ID, "err", err)
 	}
-	w.verifyAndReplace(ctx, job, file, tmpPath, outPath, codec)
+	w.verifyAndReplace(ctx, job, file, srcInfo, tmpPath, outPath, codec)
 }
 
 // remuxConflict explains why an encode cannot move to outPath, or returns ""
@@ -367,8 +383,16 @@ func (w *Worker) remuxConflict(ctx context.Context, outPath string) string {
 // library beside the original, where Plex would list it as a duplicate — leaves
 // the original untouched, and marks the job failed with the verification detail
 // attached.
-func (w *Worker) verifyAndReplace(ctx context.Context, job *store.TranscodeJob, file *store.MediaFile, tmpPath, outPath string, codec media.TargetCodec) {
+func (w *Worker) verifyAndReplace(ctx context.Context, job *store.TranscodeJob, file *store.MediaFile, srcInfo fs.FileInfo, tmpPath, outPath string, codec media.TargetCodec) {
 	result, ok := w.verify(ctx, file, tmpPath, codec)
+	if w.userCanceled(job.ID) {
+		w.cancelJob(job.ID, tmpPath)
+		return
+	}
+	if !ok && ctx.Err() != nil {
+		w.requeueInterrupted(ctx, job.ID, tmpPath)
+		return
+	}
 	blob, _ := json.Marshal(result)
 	if err := w.store.Jobs.SetVerificationResult(ctx, job.ID, string(blob)); err != nil {
 		slog.Error("worker: store verification result", "job", job.ID, "err", err)
@@ -379,11 +403,29 @@ func (w *Worker) verifyAndReplace(ctx context.Context, job *store.TranscodeJob, 
 		if err := w.store.Jobs.ClearOutputPath(ctx, job.ID); err != nil {
 			slog.Error("worker: clear output path", "job", job.ID, "err", err)
 		}
-		w.failJob(ctx, job.ID, "verification failed", strptr(string(blob)))
+		w.failJob(ctx, job, file.Path, "verification failed", strptr(string(blob)))
 		return
 	}
 
-	if err := w.replace(ctx, job, file, tmpPath, outPath); err != nil {
+	tmpInfo, err := os.Stat(tmpPath)
+	if err != nil {
+		w.failJob(ctx, job, file.Path, "read output: "+err.Error(), strptr(string(blob)))
+		return
+	}
+	if tmpInfo.Size() >= srcInfo.Size() {
+		w.skipJob(ctx, job.ID, file, tmpPath, srcInfo.Size(), tmpInfo.Size())
+		return
+	}
+
+	if err := w.replace(ctx, job, file, srcInfo, tmpPath, outPath); err != nil {
+		if errors.Is(err, errSourceChanged) {
+			removeIfExists(tmpPath)
+			if cerr := w.store.Jobs.ClearOutputPath(ctx, job.ID); cerr != nil {
+				slog.Error("worker: clear output path", "job", job.ID, "err", cerr)
+			}
+			w.failJob(ctx, job, file.Path, err.Error(), strptr(string(blob)))
+			return
+		}
 		if errors.Is(err, errPostSwapCommit) {
 			slog.Error("worker: CRITICAL swap ok but db commit failed; job left verifying for reconcile",
 				"job", job.ID, "path", file.Path, "err", err)
@@ -393,27 +435,12 @@ func (w *Worker) verifyAndReplace(ctx context.Context, job *store.TranscodeJob, 
 			return
 		}
 		slog.Error("worker: replace", "job", job.ID, "path", file.Path, "err", err)
-		w.failJob(ctx, job.ID, "replace failed: "+err.Error(), strptr(string(blob)))
+		w.failJob(ctx, job, file.Path, "replace failed: "+err.Error(), strptr(string(blob)))
 		return
 	}
 }
 
-// verificationResult is the JSON blob stored on the job.
-type verificationResult struct {
-	DurationMatch        bool    `json:"duration_match"`
-	DurationDeltaSeconds float64 `json:"duration_delta_seconds"`
-	Playable             bool    `json:"playable"`
-	StreamCountMatch     bool    `json:"stream_count_match"`
-	ResolutionMatch      bool    `json:"resolution_match"`
-	CodecMatch           bool    `json:"codec_match"`
-	Passed               bool    `json:"passed"`
-	ExpectedCodec        string  `json:"expected_codec,omitempty"`
-	OutputCodec          string  `json:"output_codec,omitempty"`
-	SourceStreams        string  `json:"source_streams,omitempty"`
-	OutputStreams        string  `json:"output_streams,omitempty"`
-	SourceResolution     string  `json:"source_resolution,omitempty"`
-	OutputResolution     string  `json:"output_resolution,omitempty"`
-}
+type verificationResult = jobs.Verification
 
 func streamSummary(in *ffprobe.Inspection) string {
 	return fmt.Sprintf("%dv %da %ds", in.VideoStreams, in.AudioStreams, in.SubtitleStreams)
@@ -472,7 +499,23 @@ func (w *Worker) verify(ctx context.Context, file *store.MediaFile, tmpPath stri
 // original rather than over it, so it needs no backup: the temp is renamed into
 // place, then the original deleted. A crash between the two leaves both, which
 // tryCompletePostSwap resolves on the next boot.
-func (w *Worker) replace(ctx context.Context, job *store.TranscodeJob, file *store.MediaFile, tmpPath, outPath string) error {
+//
+// The temp is flushed to disk first, since the original is deleted straight
+// after, and the swap is refused if the source is no longer the file encoded.
+func (w *Worker) replace(ctx context.Context, job *store.TranscodeJob, file *store.MediaFile, srcInfo fs.FileInfo, tmpPath, outPath string) error {
+	if err := os.Chmod(tmpPath, srcInfo.Mode().Perm()); err != nil {
+		slog.Warn("worker: copy file mode", "path", tmpPath, "err", err)
+	}
+	if err := syncFile(tmpPath); err != nil {
+		return fmt.Errorf("flush output: %w", err)
+	}
+	now, err := os.Stat(file.Path)
+	if err != nil {
+		return err
+	}
+	if now.Size() != srcInfo.Size() || !now.ModTime().Equal(srcInfo.ModTime()) {
+		return errSourceChanged
+	}
 	if outPath != file.Path {
 		if err := moveEncoded(file.Path, tmpPath, outPath); err != nil {
 			return err
@@ -481,6 +524,29 @@ func (w *Worker) replace(ctx context.Context, job *store.TranscodeJob, file *sto
 		return err
 	}
 	return w.commitSwap(ctx, job, file, outPath)
+}
+
+func syncFile(path string) error {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	serr := f.Sync()
+	if errors.Is(serr, syscall.EINVAL) || errors.Is(serr, syscall.ENOTSUP) || errors.Is(serr, syscall.ENOSYS) {
+		serr = nil
+	}
+	return errors.Join(serr, f.Close())
+}
+
+func syncDir(dir string) {
+	d, err := os.Open(dir)
+	if err != nil {
+		return
+	}
+	defer d.Close()
+	if err := d.Sync(); err != nil {
+		slog.Debug("worker: sync directory", "path", dir, "err", err)
+	}
 }
 
 // moveEncoded renames a verified temp to outPath and deletes the original it
@@ -493,6 +559,7 @@ func moveEncoded(origPath, tmpPath, outPath string) error {
 	if err := os.Rename(tmpPath, outPath); err != nil {
 		return err // original untouched, temp kept
 	}
+	syncDir(filepath.Dir(outPath))
 	if err := os.Remove(origPath); err != nil {
 		if rerr := os.Rename(outPath, tmpPath); rerr != nil {
 			slog.Error("worker: undo move", "path", outPath, "err", rerr)
@@ -516,6 +583,7 @@ func swapEncoded(origPath, tmpPath string) error {
 		}
 		return err
 	}
+	syncDir(filepath.Dir(origPath))
 	if err := os.Remove(backupPath); err != nil {
 		// Non-fatal: the swap is done; the orphan sweep will delete the backup.
 		slog.Warn("worker: remove backup", "path", backupPath, "err", err)
@@ -589,23 +657,79 @@ func (w *Worker) cancelJob(jobID int64, tmpPath string) {
 	w.hub.Broadcast("job_cancelled", map[string]any{"job_id": jobID})
 }
 
+func (w *Worker) userCanceled(jobID int64) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	aj, ok := w.active[jobID]
+	return ok && aj.userCanceled
+}
+
+// requeueInterrupted returns a job cut short by a clean shutdown to the queue.
+// Jobs still marked running at boot were killed without one and are failed by
+// reconcileInterrupted instead, so an encode that takes the host down with it
+// is not retried forever.
+func (w *Worker) requeueInterrupted(ctx context.Context, jobID int64, tmpPath string) {
+	removeIfExists(tmpPath)
+	if err := w.store.Jobs.Requeue(context.WithoutCancel(ctx), jobID); err != nil {
+		slog.Error("worker: requeue interrupted job", "job", jobID, "err", err)
+		return
+	}
+	slog.Info("worker: shutdown interrupted job; returned to queue", "job", jobID)
+}
+
+func (w *Worker) skipJob(ctx context.Context, jobID int64, file *store.MediaFile, tmpPath string, srcSize, outSize int64) {
+	removeIfExists(tmpPath)
+	now := w.clock().Unix()
+	msg := fmt.Sprintf("Kept the original %s: the re-encode came out at %s, no smaller than the %s source",
+		filepath.Base(file.Path), media.FormatBytes(outSize), media.FormatBytes(srcSize))
+	meta := jsonMeta(map[string]any{
+		"job_id":              jobID,
+		"file_id":             file.ID,
+		"path":                file.Path,
+		"original_size_bytes": srcSize,
+		"output_size_bytes":   outSize,
+	})
+	eventID, err := w.store.SkipJob(context.WithoutCancel(ctx), jobID, srcSize, outSize, msg, now, meta)
+	if err != nil {
+		slog.Error("worker: skip job", "job", jobID, "err", err)
+		return
+	}
+	slog.Info("worker: encode saved nothing; original kept", "job", jobID, "path", file.Path, "source_bytes", srcSize, "output_bytes", outSize)
+	w.hub.Broadcast("event_created", eventBroadcast(eventID, store.EventJobSkipped, store.SeverityInfo, msg, meta, now))
+	w.hub.Broadcast("job_skipped", map[string]any{"job_id": jobID, "media_file_id": file.ID, "message": msg})
+}
+
 // failJob marks a job failed, broadcasts it, and optionally carries the
 // verification detail.
-func (w *Worker) failJob(ctx context.Context, jobID int64, msg string, verification *string) {
+func (w *Worker) failJob(ctx context.Context, job *store.TranscodeJob, path, msg string, verification *string) {
+	jobID := job.ID
 	bg := context.WithoutCancel(ctx)
 	now := w.clock().Unix()
-	metaData := map[string]any{"job_id": jobID, "error": msg}
+	metaData := map[string]any{"job_id": jobID, "file_id": job.MediaFileID, "path": path, "error": msg}
+	detail := ""
 	if verification != nil {
 		metaData["verification_result"] = json.RawMessage(*verification)
+		detail = *verification
+	}
+	reason := jobs.ExplainFailure(msg, detail)
+	if reason == "" {
+		reason = msg
+	}
+	eventMsg := "Encode failed: " + reason
+	if path != "" {
+		eventMsg = filepath.Base(path) + " failed: " + reason
 	}
 	meta := jsonMeta(metaData)
-	eventID, err := w.store.FailJob(bg, jobID, msg, now, meta)
+	eventID, err := w.store.FailJob(bg, jobID, msg, now, eventMsg, meta)
 	if err != nil {
 		slog.Error("worker: fail job", "job", jobID, "err", err)
 	} else {
-		w.hub.Broadcast("event_created", eventBroadcast(eventID, store.EventJobFailed, store.SeverityError, "Encode failed: "+msg, meta, now))
+		w.hub.Broadcast("event_created", eventBroadcast(eventID, store.EventJobFailed, store.SeverityError, eventMsg, meta, now))
 	}
-	data := map[string]any{"job_id": jobID, "error": msg}
+	if w.notify != nil {
+		w.notify.JobFailed(path, reason)
+	}
+	data := map[string]any{"job_id": jobID, "media_file_id": job.MediaFileID, "error": msg, "message": eventMsg}
 	if verification != nil {
 		data["verification_result"] = *verification
 	}
@@ -795,7 +919,7 @@ func (w *Worker) reclaimArtifactPaths(ctx context.Context) ([]string, error) {
 		}
 	}
 
-	mediaPaths, err := w.store.Media.ActivePaths(ctx)
+	mediaPaths, err := w.store.Media.AllPaths(ctx)
 	if err != nil {
 		return nil, err
 	}

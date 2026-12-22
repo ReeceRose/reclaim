@@ -64,7 +64,7 @@ export function Sidebar({
       <ScanBanner visible={isScanning} detail={scanProgressDetail} />
       <WsDisconnectedBanner visible={!wsConnected} />
 
-      <nav className="flex flex-col gap-1 px-3 py-3.5 flex-1">
+      <nav aria-label="Main" className="flex flex-col gap-1 px-3 py-3.5 flex-1">
         {NAV_GROUPS.map((group) => (
           <div key={group}>
             <span className="px-2.5 pt-3 pb-1.5 text-xs uppercase tracking-widest text-muted-dim font-bold block">
@@ -77,6 +77,7 @@ export function Sidebar({
                 <Link
                   key={item.path}
                   href={item.path}
+                  aria-current={active ? "page" : undefined}
                   className={[
                     "flex items-center gap-3 px-3 py-2.5 rounded-xl w-full",
                     "text-sm font-medium border transition-all duration-130",
@@ -146,7 +147,7 @@ export function Sidebar({
           <div
             className="w-8 h-8 rounded-full grid place-items-center font-bold text-xs text-on-brand shrink-0"
             style={{
-              background: "linear-gradient(145deg, var(--brand), var(--green))",
+              background: "var(--brand-gradient)",
             }}
           >
             {initials}

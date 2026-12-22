@@ -27,9 +27,11 @@ function zoneList(current: string): string[] {
 }
 
 export function TimezoneSelect({
+  id,
   value,
   onChange,
 }: {
+  id?: string;
   value: string;
   onChange: (v: string) => void;
 }) {
@@ -37,7 +39,7 @@ export function TimezoneSelect({
 
   return (
     <Select value={value} onValueChange={onChange}>
-      <SelectTrigger className="w-full rounded-xl text-sm sm:w-72">
+      <SelectTrigger id={id} className="w-full rounded-xl text-sm sm:w-72">
         <SelectValue />
       </SelectTrigger>
       <SelectContent className="max-h-72">

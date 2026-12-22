@@ -126,8 +126,8 @@ func parseDuration(key, def string, errs *[]error) time.Duration {
 		v = def
 	}
 	d, err := time.ParseDuration(v)
-	if err != nil {
-		*errs = append(*errs, fmt.Errorf("%s must be a valid duration (got %q)", key, v))
+	if err != nil || d <= 0 {
+		*errs = append(*errs, fmt.Errorf("%s must be a duration greater than 0 (got %q)", key, v))
 	}
 	return d
 }

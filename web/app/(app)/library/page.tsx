@@ -1,12 +1,6 @@
 "use client";
 
-import {
-  useInfiniteQuery,
-  useMutation,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
-import { useVirtualizer } from "@tanstack/react-virtual";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import {
   Suspense,
   useCallback,
@@ -16,8 +10,6 @@ import {
   useState,
   useTransition,
 } from "react";
-import { toast } from "sonner";
-import { BROWSE_ROUTES } from "@/app/(app)/browse/browse";
 import { FilterSelect } from "@/components/filter-select";
 import {
   LIBRARY_COLUMNS,
@@ -30,18 +22,12 @@ import {
   toggleLibrarySort,
 } from "@/components/library/constants";
 import { isQueueable, STATE_OPTIONS } from "@/components/media/candidate-state";
-import {
-  FLAT_ROW_CLASS,
-  MediaFlatRow,
-} from "@/components/media/media-flat-row";
+import { MediaFlatList } from "@/components/media/media-flat-list";
 import { QueueConfirmDialog } from "@/components/media/queue-confirm-dialog";
 import { QueueSelectionBar } from "@/components/media/selection-bar";
-import { ColumnHeaders } from "@/components/table/column-cells";
 import { ColumnOptions } from "@/components/table/column-options";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { PageHeader } from "@/components/ui/page-header";
-import { QueryErrorState } from "@/components/ui/query-error-state";
 import {
   Select,
   SelectContent,
@@ -51,11 +37,9 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useIdSelection } from "@/hooks/use-id-selection";
-import {
-  parseQueryEnum,
-  useQueryParam,
-  useQueryParams,
-} from "@/hooks/use-query-params";
+import { parseQueryEnum, useQueryParam } from "@/hooks/use-query-params";
+import { useQueueFiles } from "@/hooks/use-queue-files";
+import { useSearchQuery } from "@/hooks/use-search-query";
 import { useTableColumns } from "@/hooks/use-table-columns";
 import {
   api,
@@ -69,6 +53,7 @@ import {
   resolutionFilterOptions,
 } from "@/lib/filter-options";
 import { formatInt } from "@/lib/format";
+import { queryKeys } from "@/lib/query-keys";
 import { cn } from "@/lib/utils";
 
 const PAGE_SIZE = 100;
@@ -81,11 +66,12 @@ const STATUS_OPTIONS = [
 const OVERSIZED_OPTIONS = [{ value: "true", label: "Oversized only" }];
 
 function LibraryPage() {
-  const qc = useQueryClient();
   const [isPending, startTransition] = useTransition();
-  const { get, set: setQuery } = useQueryParams();
-  const [search, setSearch] = useState(() => get("q") ?? "");
-  const [debouncedSearch, setDebouncedSearch] = useState(() => get("q") ?? "");
+  const {
+    input: search,
+    setInput: setSearch,
+    committed: committedSearch,
+  } = useSearchQuery();
   const [sortRaw, setSortRaw] = useQueryParam("sort", "mtime_desc");
   const sort = parseQueryEnum(
     sortRaw,
@@ -110,11 +96,10 @@ function LibraryPage() {
     clear: clearSel,
     toggleAll: selectAllToggle,
   } = useIdSelection({ isSelectable });
-  const parentRef = useRef<HTMLDivElement>(null);
   const table = useTableColumns(LIBRARY_TABLE_ID, LIBRARY_COLUMNS);
 
   const { data: stats } = useQuery({
-    queryKey: ["stats"],
+    queryKey: queryKeys.stats,
     queryFn: api.stats,
     staleTime: 30_000,
   });
@@ -134,22 +119,6 @@ function LibraryPage() {
   const effectiveLibrary =
     library && libraryOptions.some((o) => o.value === library) ? library : "";
 
-  const qFromUrl = get("q") ?? "";
-  useEffect(() => {
-    setSearch(qFromUrl);
-    setDebouncedSearch(qFromUrl);
-  }, [qFromUrl]);
-
-  useEffect(() => {
-    const t = setTimeout(() => {
-      startTransition(() => {
-        setDebouncedSearch(search);
-        setQuery({ q: search || null });
-      });
-    }, 300);
-    return () => clearTimeout(t);
-  }, [search, setQuery]);
-
   const filters: FileFilters = {
     sort,
     video_codec: effectiveCodec || undefined,
@@ -158,7 +127,7 @@ function LibraryPage() {
     status: status || undefined,
     candidate_state: (candidateState as CandidateState) || undefined,
     oversized: oversized === "true" ? "true" : undefined,
-    search: debouncedSearch || undefined,
+    search: committedSearch || undefined,
   };
 
   const {
@@ -166,16 +135,19 @@ function LibraryPage() {
     fetchNextPage,
     hasNextPage,
     isFetchingNextPage,
+    isPlaceholderData,
     isError,
     error,
     refetch,
   } = useInfiniteQuery({
-    queryKey: ["library", filters],
+    queryKey: queryKeys.libraryList(filters),
     queryFn: ({
       pageParam,
+      signal,
     }: {
       pageParam: Record<string, number | undefined>;
-    }) => api.files({ ...filters, limit: PAGE_SIZE, ...pageParam }),
+      signal: AbortSignal;
+    }) => api.files({ ...filters, limit: PAGE_SIZE, ...pageParam }, { signal }),
     initialPageParam: {} as Record<string, number | undefined>,
     getNextPageParam: (lastPage, allPages) =>
       lastPage.items.length === PAGE_SIZE
@@ -195,34 +167,12 @@ function LibraryPage() {
     });
   }, [allItems]);
 
-  // TanStack Virtual returns non-memoizable functions; React Compiler intentionally skips this hook.
-  const virtualizer = useVirtualizer({
-    count: hasNextPage ? allItems.length + 1 : allItems.length,
-    getScrollElement: () => parentRef.current,
-    estimateSize: () => 52,
-    overscan: 15,
-  });
-  const virtualItems = virtualizer.getVirtualItems();
-  useEffect(() => {
-    const last = virtualItems[virtualItems.length - 1];
-    if (!last) return;
-    if (
-      last.index >= allItems.length - 1 &&
-      hasNextPage &&
-      !isFetchingNextPage
-    ) {
-      void fetchNextPage();
-    }
-  }, [
-    virtualItems,
-    allItems.length,
-    hasNextPage,
-    isFetchingNextPage,
-    fetchNextPage,
-  ]);
+  const handleLoadMore = useCallback(() => {
+    void fetchNextPage();
+  }, [fetchNextPage]);
 
   const { data: profilesData } = useQuery({
-    queryKey: ["profiles"],
+    queryKey: queryKeys.profiles,
     queryFn: api.profiles,
     staleTime: 60_000,
   });
@@ -244,23 +194,7 @@ function LibraryPage() {
     0,
   );
 
-  const queueMutation = useMutation({
-    mutationFn: ({
-      ids,
-      profileId,
-    }: {
-      ids: number[];
-      profileId: number | null;
-    }) => api.createJobs(ids, profileId ?? undefined),
-    onSuccess: (result) => {
-      toast.success(`${result.queued.length} jobs queued`);
-      clearSel();
-      qc.invalidateQueries({ queryKey: ["jobs"] });
-      qc.invalidateQueries({ queryKey: ["candidates"] });
-      qc.invalidateQueries({ queryKey: ["library"] });
-    },
-    onError: () => toast.error("Failed to queue jobs"),
-  });
+  const queueMutation = useQueueFiles(clearSel);
 
   const eligibleLoaded = allItems.filter(isQueueable);
   const allSelected =
@@ -305,7 +239,8 @@ function LibraryPage() {
             <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search by title or path..."
+              placeholder="Search by title or path…"
+              aria-label="Search the library"
               className="rounded-xl pl-9 text-sm"
             />
           </div>
@@ -379,106 +314,41 @@ function LibraryPage() {
       <div
         className={cn(
           "flex-1 overflow-hidden relative px-3 pt-3 pb-3 transition-opacity duration-150 sm:px-7",
-          isPending && "opacity-50",
+          (isPending || isPlaceholderData) && "opacity-50",
         )}
       >
-        <div className="bg-surface border border-line rounded-(--radius) overflow-hidden flex flex-col h-full">
-          <div
-            className={cn(
-              FLAT_ROW_CLASS,
-              "py-3 text-xs uppercase tracking-wider text-muted-fg font-bold bg-surface-2 border-b border-line shrink-0",
-            )}
-          >
-            <div className="w-11 flex justify-center shrink-0">
-              <Checkbox
-                checked={allSelected}
-                onCheckedChange={toggleAll}
-                className="size-4 rounded-md cursor-pointer"
-              />
-            </div>
-            <ColumnHeaders
-              columns={table.columns}
-              sortColumn={librarySortColumn(sort)}
-              sortArrow={librarySortArrow(sort)}
-              onSort={(column) =>
-                startTransition(() =>
-                  setSortRaw(toggleLibrarySort(sort, column)),
-                )
-              }
-            />
-          </div>
-          {isError && !data ? (
-            <QueryErrorState
-              error={error}
-              onRetry={() => void refetch()}
-              title="Failed to load library"
-            />
-          ) : data === undefined ? (
-            <div className="flex-1 overflow-auto">
-              {Array.from({ length: 10 }).map((_, i) => (
-                <div
-                  // biome-ignore lint/suspicious/noArrayIndexKey: reason: static, fixed-length skeleton placeholder list with no stable identity
-                  key={i}
-                  className="flex items-center border-b border-line-soft"
-                  style={{ height: 52 }}
-                >
-                  <Skeleton className="h-4 w-64 ml-14" />
-                </div>
-              ))}
-            </div>
-          ) : allItems.length === 0 ? (
-            <div className="flex-1 flex flex-col items-center justify-center gap-3 py-20 text-center">
-              <div className="text-sm font-semibold text-text">
-                No files match
-              </div>
-              <div className="text-xs text-muted-dim mt-1 max-w-3xs">
-                Try adjusting your filters or trigger a scan to index new files.
-              </div>
-            </div>
-          ) : (
-            <div ref={parentRef} className="flex-1 overflow-auto">
-              <div
-                style={{
-                  height: virtualizer.getTotalSize(),
-                  position: "relative",
-                }}
-              >
-                {virtualItems.map((vRow) => (
-                  <div
-                    key={vRow.key}
-                    style={{
-                      position: "absolute",
-                      top: vRow.start,
-                      height: vRow.size,
-                      width: "100%",
-                    }}
-                  >
-                    {vRow.index < allItems.length ? (
-                      <MediaFlatRow
-                        item={allItems[vRow.index]}
-                        index={vRow.index}
-                        orderedIds={orderedIds}
-                        selected={selectedIds.has(allItems[vRow.index].id)}
-                        onToggle={toggleId}
-                        href={BROWSE_ROUTES.FILE(allItems[vRow.index].id)}
-                        columns={table.columns}
-                        gateSelection
-                      />
-                    ) : (
-                      <div className="flex items-center justify-center h-full text-muted-dim text-sm">
-                        {isFetchingNextPage
-                          ? "Loading more..."
-                          : hasNextPage
-                            ? "Scroll to load more"
-                            : "End of list"}
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
+        <MediaFlatList
+          label="Library files"
+          table={table}
+          sortColumn={librarySortColumn(sort)}
+          sortArrow={librarySortArrow(sort)}
+          onSort={(column) =>
+            startTransition(() => setSortRaw(toggleLibrarySort(sort, column)))
+          }
+          items={allItems}
+          orderedIds={orderedIds}
+          totalCount={totalCount}
+          selectedIds={selectedIds}
+          onToggle={toggleId}
+          selectAll={
+            allSelected
+              ? true
+              : selectedFiles.length > 0
+                ? "indeterminate"
+                : false
+          }
+          onToggleAll={toggleAll}
+          gateSelection
+          error={isError && !data ? error : null}
+          errorTitle="Failed to load library"
+          onRetry={() => void refetch()}
+          isInitialLoading={data === undefined}
+          emptyTitle="No files match"
+          emptyDescription="Try adjusting your filters or trigger a scan to index new files."
+          hasNextPage={hasNextPage}
+          isFetchingNextPage={isFetchingNextPage}
+          onLoadMore={handleLoadMore}
+        />
       </div>
 
       {selectedFiles.length > 0 && (
@@ -496,12 +366,12 @@ function LibraryPage() {
         selectedFiles={selectedFiles}
         profiles={profiles}
         subtitle="Only candidate-eligible files will be queued."
-        onConfirm={async (profileId) => {
-          await queueMutation.mutateAsync({
-            ids: selectedFiles.map((f) => f.id),
+        onConfirm={(profileId) =>
+          queueMutation.mutateAsync({
+            selection: { file_ids: selectedFiles.map((f) => f.id) },
             profileId,
-          });
-        }}
+          })
+        }
       />
     </div>
   );

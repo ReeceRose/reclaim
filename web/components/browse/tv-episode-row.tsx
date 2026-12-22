@@ -21,16 +21,21 @@ export function TvEpisodeRow<S extends string>({
     ep.candidate_state === "already_efficient" ||
     ep.candidate_state === "completed";
   return (
-    <Link
-      href={href}
+    <div
+      role="row"
       className={cn(
         EPISODE_ROW_CLASS,
-        "py-2.5 border-b border-line-soft last:border-b-0 text-sm",
-        "cursor-pointer hover:bg-surface-2 transition-colors",
-        dimmed && "opacity-60",
+        "relative py-2.5 border-b border-line-soft last:border-b-0 text-sm hover:bg-surface-2 transition-colors",
+        dimmed && "opacity-75",
       )}
     >
-      <ColumnCells columns={columns} item={ep} />
-    </Link>
+      <Link
+        href={href}
+        className="absolute inset-0 cursor-pointer"
+        tabIndex={-1}
+        aria-hidden
+      />
+      <ColumnCells columns={columns} item={ep} href={href} />
+    </div>
   );
 }

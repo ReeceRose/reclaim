@@ -15,8 +15,11 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useTableColumns } from "@/hooks/use-table-columns";
 import { api, type LibrarySeasonGroup } from "@/lib/api";
 import { formatBytes, formatInt } from "@/lib/format";
+import { apiErrorMessage } from "@/lib/query-errors";
+import { invalidateMedia, queryKeys } from "@/lib/query-keys";
 import { cn } from "@/lib/utils";
 import { EPISODE_COLUMNS, EPISODES_TABLE_ID } from "./episode-columns";
+import { QueueSeriesButton } from "./queue-series-button";
 import { EPISODE_ROW_CLASS, TvEpisodeRow } from "./tv-episode-row";
 
 export function TvSeasonSection({
@@ -31,14 +34,23 @@ export function TvSeasonSection({
 
   const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isLoading } =
     useInfiniteQuery({
-      queryKey: ["browse", "episodes", seriesTitle, seasonData.season],
-      queryFn: ({ pageParam }: { pageParam: number }) =>
-        api.groupedFileEpisodes({
-          series: seriesTitle,
-          season: seasonData.season,
-          limit: EPISODES_PER_PAGE,
-          offset: pageParam,
-        }),
+      queryKey: queryKeys.seasonEpisodes(seriesTitle, seasonData.season),
+      queryFn: ({
+        pageParam,
+        signal,
+      }: {
+        pageParam: number;
+        signal: AbortSignal;
+      }) =>
+        api.groupedFileEpisodes(
+          {
+            series: seriesTitle,
+            season: seasonData.season,
+            limit: EPISODES_PER_PAGE,
+            offset: pageParam,
+          },
+          { signal },
+        ),
       initialPageParam: 0,
       getNextPageParam: (lastPage, allPages) => {
         if (lastPage.episodes.length < EPISODES_PER_PAGE) return undefined;
@@ -58,17 +70,10 @@ export function TvSeasonSection({
     mutationFn: () => api.rescanFiles(seasonData.episode_ids ?? []),
     onSuccess: () => {
       toast.success(`Season ${seasonData.season} rescanned`);
-      void queryClient.invalidateQueries({
-        queryKey: ["browse", "episodes", seriesTitle, seasonData.season],
-      });
-      void queryClient.invalidateQueries({
-        queryKey: ["browse", "seasons", seriesTitle],
-      });
-      void queryClient.invalidateQueries({
-        queryKey: ["browse", "show", seriesTitle],
-      });
+      void invalidateMedia(queryClient);
     },
-    onError: () => toast.error("Rescan failed"),
+    onError: (err) =>
+      toast.error("Rescan failed", { description: apiErrorMessage(err) }),
   });
   const isRescanning = useIsMutating({ mutationKey: rescanMutationKey }) > 0;
 
@@ -79,7 +84,7 @@ export function TvSeasonSection({
 
   return (
     <section className="mb-5">
-      <div className="flex items-center gap-3 px-4 py-3 bg-surface-2 border border-line rounded-t-xl border-b-0">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 bg-surface-2 border border-line rounded-t-xl border-b-0">
         <h2 className="font-bold text-sm flex-1">Season {seasonData.season}</h2>
         <span className="text-xs text-muted-dim">
           {formatInt(seasonData.file_count)} files
@@ -96,6 +101,13 @@ export function TvSeasonSection({
             </span>
           </>
         )}
+        <QueueSeriesButton
+          series={seriesTitle}
+          season={seasonData.season}
+          eligibleCount={seasonData.eligible_count}
+          savings={seasonData.predicted_savings_bytes}
+          label="Queue season"
+        />
         <Button
           variant="ghost"
           size="sm"
@@ -119,8 +131,13 @@ export function TvSeasonSection({
         </Button>
       </div>
 
-      <div className="bg-surface border border-line rounded-b-xl overflow-hidden">
+      <div
+        role="table"
+        aria-label={`Season ${seasonData.season} episodes`}
+        className="bg-surface border border-line rounded-b-xl overflow-hidden"
+      >
         <div
+          role="row"
           className={cn(
             EPISODE_ROW_CLASS,
             "py-2 border-b border-line text-xs uppercase tracking-wider text-muted-dim font-bold",

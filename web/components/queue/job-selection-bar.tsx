@@ -48,7 +48,7 @@ export function JobSelectionBar({
 }) {
   return (
     <div
-      className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl px-4 py-3 border border-brand-line sticky bottom-3 z-10 sm:px-5"
+      className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl px-4 py-3 border border-brand-line sticky bottom-3 max-sm:bottom-20 z-10 sm:px-5"
       style={{
         background: "var(--surface-2)",
         boxShadow: "0 10px 30px rgba(0,0,0,.35)",
@@ -122,7 +122,7 @@ export function HistorySelectionBar({
 }) {
   return (
     <div
-      className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl px-4 py-3 border border-brand-line sticky bottom-3 z-10 sm:px-5"
+      className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl px-4 py-3 border border-brand-line sticky bottom-3 max-sm:bottom-20 z-10 sm:px-5"
       style={{
         background: "var(--surface-2)",
         boxShadow: "0 10px 30px rgba(0,0,0,.35)",

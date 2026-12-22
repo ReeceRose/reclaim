@@ -12,6 +12,9 @@ func TestCanTransition(t *testing.T) {
 		{StatusVerifying, StatusCompleted},
 		{StatusVerifying, StatusFailed},
 		{StatusVerifying, StatusCancelled},
+		{StatusVerifying, StatusSkipped},
+		{StatusRunning, StatusQueued},
+		{StatusVerifying, StatusQueued},
 	}
 	for _, c := range legal {
 		if !CanTransition(c.from, c.to) {
@@ -23,7 +26,8 @@ func TestCanTransition(t *testing.T) {
 		{StatusQueued, StatusVerifying},
 		{StatusQueued, StatusCompleted},
 		{StatusRunning, StatusCompleted},
-		{StatusRunning, StatusQueued},
+		{StatusRunning, StatusSkipped},
+		{StatusSkipped, StatusQueued},
 		{StatusCompleted, StatusRunning},
 		{StatusFailed, StatusRunning},
 		{StatusCancelled, StatusQueued},

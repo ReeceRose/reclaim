@@ -48,7 +48,7 @@ Set `PUID` and `PGID` in `docker-compose.yml` to match the user that owns your m
 
 ### Building the image
 
-Three-stage Dockerfile: Next.js static export → Go binary (frontend embedded) → Alpine 3.21 with pinned ffmpeg.
+Three-stage Dockerfile: Next.js static export → Go binary (frontend embedded) → Alpine 3.22 with pinned ffmpeg.
 
 ```bash
 docker build -t ghcr.io/reecerose/reclaim:latest .
@@ -80,6 +80,8 @@ export DB_PATH=/var/lib/reclaim/reclaim.db
 | `PROBE_CONCURRENCY` | no | `4` | Max parallel ffprobe calls during a scan |
 | `SCAN_ANCHOR` | no | `00:00` | Daily scan anchor time (`HH:MM`, local) |
 | `MISSING_RETENTION` | no | `0` | How long files that vanished from disk are kept as `missing` rows before their records are deleted after a scan (Go duration string; `0` = keep forever) |
+| `REPLACE_LOOKBACK` | no | `720h` | How far back a new file is matched to a missing copy of the same title, so a leaner redownload counts as reclaimed space (`0` = off) |
+| `OVERSIZE_THRESHOLD` | no | `2.0` | Bitrate multiple over expected at which a file is flagged oversized (must be > 1) |
 | `TIMEZONE` | no | `TZ`, else `UTC` | IANA timezone the encode window and scan anchor are read in — **set this** so they fire on your clock. Logs and the process clock stay UTC. Also settable at runtime under Settings › Encoding |
 | `TMDB_API_KEY` | no | — | TMDB API key for movie/TV poster, backdrop, and metadata fetching |
 | `PUID` | no | `1000` | Docker only — uid that owns your media library (see `docker-entrypoint.sh`) |
@@ -104,7 +106,7 @@ On first boot, open `http://<host>:8080` and create a username/password. The pas
 
 ### Behind a reverse proxy
 
-For HTTPS reverse proxies, forward `X-Forwarded-Proto: https` so cookies get the `Secure` flag.
+For HTTPS reverse proxies, forward `X-Forwarded-Proto: https` so cookies get the `Secure` flag. Login rate limiting reads the last `X-Forwarded-For` address, and only when the proxy connects from a private or loopback address.
 
 ---
 

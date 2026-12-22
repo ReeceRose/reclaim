@@ -6,6 +6,7 @@ import (
 
 	"github.com/labstack/echo/v5"
 
+	"reclaim/internal/jobs"
 	"reclaim/internal/media"
 	"reclaim/internal/store"
 )
@@ -49,6 +50,8 @@ type mediaFileDTO struct {
 	Status                 string  `json:"status"`
 	CandidateState         string  `json:"candidate_state"`
 	ReleaseDate            *string `json:"release_date"`
+	LinkCount              int64   `json:"link_count"`
+	MetadataKey            string  `json:"metadata_key"`
 	PosterPath             *string `json:"poster_path"`
 	BackdropPath           *string `json:"backdrop_path"`
 	// TMDB metadata fields — only populated by handleFileDetail
@@ -94,6 +97,8 @@ func toMediaFileDTOWithState(f *store.MediaFile, candidateState string, oversize
 		Status:                f.Status,
 		CandidateState:        candidateState,
 		ReleaseDate:           f.ReleaseDate,
+		LinkCount:             f.LinkCount,
+		MetadataKey:           f.MetadataKey,
 	}
 }
 
@@ -133,6 +138,7 @@ type jobDTO struct {
 	OutputPath         *string `json:"output_path"`
 	ErrorMessage       *string `json:"error_message"`
 	VerificationResult *string `json:"verification_result"`
+	ErrorSummary       string  `json:"error_summary,omitempty"`
 	// SourcePath is the original media file path, used by the UI to show the
 	// file name. Nil if the media row was deleted after the job ran.
 	SourcePath *string `json:"source_path"`
@@ -164,6 +170,7 @@ type historySummaryDTO struct {
 	CompletedCount    int64 `json:"completed_count"`
 	FailedCount       int64 `json:"failed_count"`
 	CancelledCount    int64 `json:"cancelled_count"`
+	SkippedCount      int64 `json:"skipped_count"`
 	OriginalSizeBytes int64 `json:"original_size_bytes"`
 	OutputSizeBytes   int64 `json:"output_size_bytes"`
 	BytesSaved        int64 `json:"bytes_saved"`
@@ -218,7 +225,9 @@ func toJobDTO(j *store.TranscodeJob, position int, lookup *media.EncodeRateLooku
 				dto.EstimateSampleCount = &samples
 			}
 		}
-	case "completed":
+	case "failed":
+		dto.ErrorSummary = jobs.ExplainFailure(derefStr(j.ErrorMessage), derefStr(j.VerificationResult))
+	case "completed", "skipped":
 		if j.StartedAt != nil && j.CompletedAt != nil && *j.CompletedAt > *j.StartedAt {
 			elapsed := *j.CompletedAt - *j.StartedAt
 			dto.EncodeDurationSeconds = &elapsed

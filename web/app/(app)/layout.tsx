@@ -7,6 +7,7 @@ import { AppShell } from "@/components/app-shell";
 import { ConnectionLostScreen } from "@/components/connection-lost";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
+import { queryKeys } from "@/lib/query-keys";
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter();
@@ -17,7 +18,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     isError,
     refetch,
   } = useQuery({
-    queryKey: ["session"],
+    queryKey: queryKeys.session,
     queryFn: api.session,
     retry: false,
   });

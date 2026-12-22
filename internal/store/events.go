@@ -11,6 +11,7 @@ const (
 	EventJobCompleted    = "job_completed"
 	EventJobFailed       = "job_failed"
 	EventJobCancelled    = "job_cancelled"
+	EventJobSkipped      = "job_skipped"
 	EventScanCompleted   = "scan_completed"
 	EventOrphanRestored  = "orphan_restored"
 	EventMissingPruned   = "missing_pruned"

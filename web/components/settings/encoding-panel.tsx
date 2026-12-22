@@ -90,6 +90,7 @@ export function EncodingPanel({
       <div className="mb-4">
         <LabelWithHelp
           label="Timezone"
+          htmlFor="settings-timezone"
           help={
             <>
               The clock the encode window and scan schedule are read in. The
@@ -100,7 +101,11 @@ export function EncodingPanel({
             </>
           }
         />
-        <TimezoneSelect value={timezone} onChange={onTimezoneChange} />
+        <TimezoneSelect
+          id="settings-timezone"
+          value={timezone}
+          onChange={onTimezoneChange}
+        />
         <p className="text-xs text-muted-dim mt-1.5">
           {clock
             ? `${zoneChanged ? "Would read" : "Server clock"}: ${clock} in ${timezone.replace(/_/g, " ")}.`
@@ -111,6 +116,7 @@ export function EncodingPanel({
       <div className="mb-4">
         <LabelWithHelp
           label="Clock format"
+          htmlFor="settings-clock-format"
           help={
             <>
               How times are displayed across Reclaim — the encode window, the
@@ -125,7 +131,10 @@ export function EncodingPanel({
           value={clockFormat}
           onValueChange={(v) => onClockFormatChange(v as ClockFormat)}
         >
-          <SelectTrigger className="w-full rounded-xl text-sm sm:w-72">
+          <SelectTrigger
+            id="settings-clock-format"
+            className="w-full rounded-xl text-sm sm:w-72"
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -138,7 +147,10 @@ export function EncodingPanel({
         </p>
       </div>
       <div className="mb-4">
-        <Label className="text-xs font-semibold mb-1.5 block">
+        <Label
+          htmlFor="settings-window-start"
+          className="text-xs font-semibold mb-1.5 block"
+        >
           Encode window{" "}
           <span className="text-muted-dim font-normal">
             · when jobs may run
@@ -146,12 +158,14 @@ export function EncodingPanel({
         </Label>
         <div className="flex items-center gap-2 flex-wrap sm:gap-3">
           <TimeSelect
+            id="settings-window-start"
             value={windowStart}
             onChange={onWindowStartChange}
             format={clockFormat}
           />
           <span className="text-muted-fg">to</span>
           <TimeSelect
+            label="Encode window end"
             value={windowEnd}
             onChange={onWindowEndChange}
             format={clockFormat}
@@ -186,6 +200,7 @@ export function EncodingPanel({
       <div className="mb-4">
         <LabelWithHelp
           label="Probe concurrency"
+          htmlFor="settings-probe-concurrency"
           help={
             <>
               How many <span className="font-mono">ffprobe</span> processes run
@@ -197,6 +212,7 @@ export function EncodingPanel({
           }
         />
         <Input
+          id="settings-probe-concurrency"
           type="number"
           min={1}
           max={32}
@@ -210,6 +226,7 @@ export function EncodingPanel({
       <div className="mb-4">
         <LabelWithHelp
           label="Oversized flag threshold"
+          htmlFor="settings-oversize-threshold"
           help={
             <>
               Flags a file as <strong>oversized</strong> in the Library when its
@@ -223,6 +240,7 @@ export function EncodingPanel({
           }
         />
         <Input
+          id="settings-oversize-threshold"
           type="number"
           min={1.1}
           max={20}
@@ -237,6 +255,7 @@ export function EncodingPanel({
       <div className="mb-4">
         <LabelWithHelp
           label="Scan interval"
+          htmlFor="settings-scan-interval"
           help={
             <>
               How often Reclaim re-walks your libraries to pick up new or
@@ -250,6 +269,7 @@ export function EncodingPanel({
         <div className="flex items-center gap-3 flex-wrap">
           <div className="flex items-center gap-2">
             <Input
+              id="settings-scan-interval"
               type="number"
               min={1}
               max={168}
@@ -262,6 +282,7 @@ export function EncodingPanel({
             <span className="text-sm text-muted-fg">hours · at</span>
           </div>
           <TimeSelect
+            label="Scan time"
             value={scanAnchor}
             onChange={onScanAnchorChange}
             format={clockFormat}
@@ -276,7 +297,7 @@ export function EncodingPanel({
         disabled={isSaving}
         className="rounded-xl"
         style={{
-          background: "linear-gradient(145deg, var(--brand), var(--brand-2))",
+          background: "var(--brand-gradient)",
         }}
       >
         {isSaving ? "Saving…" : "Save settings"}

@@ -62,6 +62,29 @@ export const SEASON_SORT = {
 export const PAGE_SIZE = 48;
 export const EPISODES_PER_PAGE = 100;
 
+export const TV_SORT_OPTIONS = [
+  { value: TV_SORT.ALPHA, label: "A – Z" },
+  { value: TV_SORT.SAVINGS, label: "Most savings" },
+  { value: TV_SORT.SIZE, label: "Largest" },
+  { value: TV_SORT.FILES, label: "Most episodes" },
+] as const;
+
+export const MOVIE_SORT_OPTIONS = [
+  { value: MOVIE_SORT.ALPHA, label: "A – Z" },
+  { value: MOVIE_SORT.SIZE, label: "Largest" },
+  { value: MOVIE_SORT.RECENT, label: "Recently added" },
+  { value: MOVIE_SORT.RELEASE, label: "Release date" },
+] as const;
+
+export const SEASON_SORT_OPTIONS = [
+  { value: SEASON_SORT.SIZE, label: "Largest" },
+  { value: SEASON_SORT.SAVINGS, label: "Most savings" },
+] as const;
+
+export type TVSortValue = (typeof TV_SORT_OPTIONS)[number]["value"];
+export type MovieSortValue = (typeof MOVIE_SORT_OPTIONS)[number]["value"];
+export type SeasonSortValue = (typeof SEASON_SORT_OPTIONS)[number]["value"];
+
 // Re-exported from the canonical source so existing `./browse` imports keep
 // working while the palette lives in one place.
 export { CODEC_BORDER, CODEC_COLORS } from "@/lib/codec";

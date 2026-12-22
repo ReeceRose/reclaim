@@ -80,7 +80,10 @@ export function CandidatesFilterBar({
           value={sort}
           onValueChange={(v) => onSortChange(v as CandidateSortKey)}
         >
-          <SelectTrigger className="rounded-xl bg-surface text-sm h-auto py-2 gap-1 min-w-48">
+          <SelectTrigger
+            aria-label="Sort"
+            className="rounded-xl bg-surface text-sm h-auto py-2 gap-1 min-w-48"
+          >
             <svg
               aria-hidden="true"
               viewBox="0 0 24 24"

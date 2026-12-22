@@ -139,7 +139,8 @@ func main() {
 	})
 	notifier.SetBroadcaster(apiSrv.Hub())
 
-	wk := worker.New(db, live, apiSrv.Hub(), []string{cfg.MoviesPath, cfg.TVPath})
+	wk := worker.New(db, live, apiSrv.Hub(), []string{cfg.MoviesPath, cfg.TVPath},
+		worker.WithFailureNotifier(notifier))
 	apiSrv.SetCanceller(wk)
 
 	var bg sync.WaitGroup

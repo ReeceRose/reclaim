@@ -11,27 +11,16 @@ import { useRouter } from "next/navigation";
 import { Suspense, useState } from "react";
 import { toast } from "sonner";
 import { BROWSE_ROUTES } from "@/app/(app)/browse/browse";
+import { EditPosterDialog } from "@/components/browse/edit-poster-dialog";
 import { StateBadge } from "@/components/media/candidate-state";
 import { QueueConfirmDialog } from "@/components/media/queue-confirm-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DetailRow, DetailSection } from "@/components/ui/detail";
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useQueryParams } from "@/hooks/use-query-params";
-import {
-  api,
-  type MediaFile,
-  type MetadataSearchResult,
-  tmdbImageURL,
-} from "@/lib/api";
+import { useQueueFiles } from "@/hooks/use-queue-files";
+import { api, type MediaFile, tmdbImageURL } from "@/lib/api";
 import {
   baseName,
   formatBytes,
@@ -39,6 +28,8 @@ import {
   relativeTime,
   resolutionLabel,
 } from "@/lib/format";
+import { apiErrorMessage } from "@/lib/query-errors";
+import { invalidateMedia, queryKeys } from "@/lib/query-keys";
 import { cn } from "@/lib/utils";
 
 function goBack(router: ReturnType<typeof useRouter>) {
@@ -61,187 +52,13 @@ function candidateStateReason(file: MediaFile): string | null {
       return "This file already has an active encode job.";
     case "completed":
       return "This file has already completed an encode job.";
+    case "no_savings":
+      return "Reclaim already encoded this file and the result was no smaller, so the original was kept. A higher CRF, a slower preset, or a different codec may still save space.";
     case "missing":
       return "This file was seen before, but is currently missing from disk or outside the configured library roots.";
     default:
       return null;
   }
-}
-
-function EditPosterDialog({
-  open,
-  onOpenChange,
-  title,
-  mediaType,
-  currentPosterPath,
-  currentBackdropPath,
-  onSaved,
-}: {
-  open: boolean;
-  onOpenChange: (v: boolean) => void;
-  title: string;
-  mediaType: "tv" | "movie";
-  currentPosterPath?: string | null;
-  currentBackdropPath?: string | null;
-  onSaved: () => void;
-}) {
-  const [query, setQuery] = useState(title);
-  const [results, setResults] = useState<MetadataSearchResult[]>([]);
-  const [selected, setSelected] = useState<string | null>(null);
-  const [searching, setSearching] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [customURL, setCustomURL] = useState("");
-  const [useCustom, setUseCustom] = useState(false);
-
-  async function handleSearch() {
-    if (!query.trim()) return;
-    setSearching(true);
-    try {
-      const res = await api.searchMetadata(query, mediaType);
-      setResults(res.results);
-      setSelected(null);
-    } finally {
-      setSearching(false);
-    }
-  }
-
-  async function handleSave() {
-    const posterURL = useCustom
-      ? customURL.trim() || null
-      : selected
-        ? selected.replace("/w185/", "/w500/")
-        : null;
-    if (!posterURL) return;
-    setSaving(true);
-    try {
-      await api.overrideMetadata(
-        title,
-        mediaType,
-        posterURL,
-        currentBackdropPath ?? null,
-      );
-      onSaved();
-      onOpenChange(false);
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  const currentPosterURL = tmdbImageURL(currentPosterPath, "w185");
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-xl">
-        <DialogHeader>
-          <DialogTitle>Edit Poster</DialogTitle>
-        </DialogHeader>
-
-        <div className="space-y-4">
-          {currentPosterURL && !useCustom && selected === null && (
-            <div className="flex items-center gap-3 pb-3 border-b border-line">
-              <Image
-                src={currentPosterURL}
-                alt="current poster"
-                width={48}
-                height={72}
-                className="w-12 h-auto rounded-md shrink-0"
-              />
-              <span className="text-sm text-muted-fg">Current poster</span>
-            </div>
-          )}
-
-          <div className="flex gap-2">
-            <Input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void handleSearch();
-              }}
-              placeholder="Search TMDB…"
-              className="flex-1"
-            />
-            <Button
-              variant="outline"
-              onClick={() => void handleSearch()}
-              disabled={searching}
-            >
-              {searching ? "Searching…" : "Search"}
-            </Button>
-          </div>
-
-          {results.length > 0 && !useCustom && (
-            <div className="grid grid-cols-4 gap-2 max-h-72 overflow-y-auto">
-              {results.map((r) => (
-                <button
-                  type="button"
-                  key={r.tmdb_id}
-                  onClick={() => setSelected(r.poster_url)}
-                  className={cn(
-                    "rounded-md overflow-hidden border-2 transition-colors cursor-pointer",
-                    selected === r.poster_url
-                      ? "border-brand"
-                      : "border-transparent hover:border-line",
-                  )}
-                >
-                  {r.poster_url ? (
-                    <div className="relative w-full aspect-2/3">
-                      <Image
-                        src={r.poster_url}
-                        alt={r.title}
-                        fill
-                        sizes="120px"
-                        className="object-cover"
-                      />
-                    </div>
-                  ) : (
-                    <div className="w-full aspect-2/3 bg-surface-3 flex items-center justify-center text-xs text-muted-dim p-1 text-center">
-                      {r.title}
-                    </div>
-                  )}
-                  <div className="text-xs text-muted-dim px-1 py-0.5 truncate">
-                    {r.title} {r.year ? `(${r.year})` : ""}
-                  </div>
-                </button>
-              ))}
-            </div>
-          )}
-
-          <div>
-            <button
-              type="button"
-              className="text-xs text-muted-fg hover:text-text underline cursor-pointer"
-              onClick={() => {
-                setUseCustom(!useCustom);
-                setSelected(null);
-              }}
-            >
-              {useCustom ? "Search TMDB instead" : "Use a custom URL instead"}
-            </button>
-          </div>
-
-          {useCustom && (
-            <Input
-              value={customURL}
-              onChange={(e) => setCustomURL(e.target.value)}
-              placeholder="https://… (full poster image URL)"
-            />
-          )}
-        </div>
-
-        <DialogFooter>
-          <Button variant="ghost" onClick={() => onOpenChange(false)}>
-            Cancel
-          </Button>
-          <Button
-            onClick={() => void handleSave()}
-            disabled={saving || (!selected && !(useCustom && customURL.trim()))}
-          >
-            {saving ? "Saving…" : "Save"}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
 }
 
 function FilePageContent() {
@@ -260,46 +77,47 @@ function FilePageContent() {
     isLoading,
     isError,
   } = useQuery({
-    queryKey: ["file", id],
+    queryKey: queryKeys.file(id),
     // biome-ignore lint/style/noNonNullAssertion: query only runs when `enabled` confirms id is a valid number
-    queryFn: () => api.file(id!),
+    queryFn: ({ signal }) => api.file(id!, { signal }),
     enabled: id !== null && !Number.isNaN(id),
   });
 
   const { data: profilesData } = useQuery({
-    queryKey: ["profiles"],
+    queryKey: queryKeys.profiles,
     queryFn: api.profiles,
     staleTime: 60_000,
   });
   const profiles = profilesData?.items ?? [];
 
-  const { data: queuedJobsData } = useQuery({
-    queryKey: ["jobs", "queued"],
-    queryFn: () => api.jobs({ status: "queued", limit: 200 }),
-    enabled: file?.candidate_state === "queued",
+  const { data: fileJobs } = useQuery({
+    queryKey: queryKeys.jobsForFile(id),
+    queryFn: ({ signal }) =>
+      api.jobs(
+        // biome-ignore lint/style/noNonNullAssertion: query only runs when `enabled` confirms id is a valid number
+        { media_file_id: id!, order: "recent", limit: 10 },
+        { signal },
+      ),
+    enabled: id !== null && !Number.isNaN(id),
   });
-  const activeJob = queuedJobsData?.items.find((j) => j.media_file_id === id);
+  const jobs = fileJobs?.items ?? [];
+  const activeJob = jobs.find((j) => j.status === "queued");
+  const lastFinished = jobs.find((j) => j.completed_at != null);
+  const lastFailure =
+    lastFinished?.status === "failed" && file?.candidate_state !== "queued"
+      ? lastFinished
+      : undefined;
 
-  const queueMutation = useMutation({
-    mutationFn: (profileId: number | null) =>
-      // biome-ignore lint/style/noNonNullAssertion: mutation is only triggered from UI gated on a valid id
-      api.createJobs([id!], profileId ?? undefined),
-    onSuccess: () => {
-      toast.success("Job queued");
-      void queryClient.invalidateQueries({ queryKey: ["jobs"] });
-      void queryClient.invalidateQueries({ queryKey: ["candidates"] });
-      void queryClient.invalidateQueries({ queryKey: ["file", id] });
-    },
-    onError: () => toast.error("Failed to queue job"),
-  });
+  const queueMutation = useQueueFiles();
 
   const forceMutation = useMutation({
     mutationFn: (jobId: number) => api.forceJob(jobId),
     onSuccess: () => {
       toast.success("Queued to run outside the encode window");
-      void queryClient.invalidateQueries({ queryKey: ["jobs"] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.jobs });
     },
-    onError: () => toast.error("Force failed"),
+    onError: (err) =>
+      toast.error("Force failed", { description: apiErrorMessage(err) }),
   });
 
   const rescanMutationKey = ["rescan-files", id] as const;
@@ -309,11 +127,10 @@ function FilePageContent() {
     mutationFn: () => api.rescanFiles([id!]),
     onSuccess: () => {
       toast.success("File rescanned");
-      void queryClient.invalidateQueries({ queryKey: ["file", id] });
-      void queryClient.invalidateQueries({ queryKey: ["candidates"] });
-      void queryClient.invalidateQueries({ queryKey: ["files"] });
+      void invalidateMedia(queryClient);
     },
-    onError: () => toast.error("Rescan failed"),
+    onError: (err) =>
+      toast.error("Rescan failed", { description: apiErrorMessage(err) }),
   });
   const isRescanning = useIsMutating({ mutationKey: rescanMutationKey }) > 0;
 
@@ -358,9 +175,7 @@ function FilePageContent() {
   const genres = file.genres?.length ? file.genres : null;
   const isTV = file.library_type === "tv";
   const mediaType: "tv" | "movie" = isTV ? "tv" : "movie";
-  const metadataKey = isTV
-    ? (file.path.split("/").at(-3) ?? displayTitle)
-    : displayTitle;
+  const metadataKey = file.metadata_key;
   const notCandidateReason = candidateStateReason(file);
 
   const resolution =
@@ -381,7 +196,11 @@ function FilePageContent() {
     setRefreshing(true);
     try {
       await api.refreshMetadata(metadataKey, mediaType);
-      await queryClient.invalidateQueries({ queryKey: ["file", id] });
+      await invalidateMedia(queryClient);
+    } catch (err) {
+      toast.error("Metadata refresh failed", {
+        description: apiErrorMessage(err),
+      });
     } finally {
       setRefreshing(false);
     }
@@ -413,7 +232,7 @@ function FilePageContent() {
         />
 
         <div className="relative">
-          <div className="flex items-center justify-between mb-3">
+          <div className="flex items-center justify-between gap-2 flex-wrap mb-3">
             <button
               type="button"
               onClick={() => goBack(router)}
@@ -432,19 +251,21 @@ function FilePageContent() {
               Back
             </button>
 
-            <div className="flex items-center gap-2">
-              {file.candidate_state === "candidate" && (
+            <div className="flex items-center gap-2 flex-wrap">
+              {(file.candidate_state === "candidate" ||
+                file.candidate_state === "no_savings") && (
                 <Button
                   size="sm"
                   onClick={() => setQueueOpen(true)}
                   className="h-7 text-xs gap-1.5"
                   style={{
-                    background:
-                      "linear-gradient(145deg, var(--brand), var(--brand-2))",
+                    background: "var(--brand-gradient)",
                     boxShadow: "0 4px 14px var(--brand-soft)",
                   }}
                 >
-                  Queue
+                  {file.candidate_state === "no_savings"
+                    ? "Queue again"
+                    : "Queue"}
                 </Button>
               )}
               {file.candidate_state === "queued" &&
@@ -486,7 +307,7 @@ function FilePageContent() {
                 variant="ghost"
                 size="sm"
                 onClick={() => void handleRefresh()}
-                disabled={refreshing}
+                disabled={refreshing || !metadataKey}
                 className="h-7 text-xs text-muted-fg hover:text-text gap-1.5"
                 data-tooltip="Re-fetch poster, title, and year from TMDB"
               >
@@ -507,6 +328,7 @@ function FilePageContent() {
                 variant="ghost"
                 size="sm"
                 onClick={() => setEditOpen(true)}
+                disabled={!metadataKey}
                 className="h-7 text-xs text-muted-fg hover:text-text gap-1.5"
               >
                 <svg
@@ -629,6 +451,41 @@ function FilePageContent() {
             </div>
           )}
 
+          {lastFailure && (
+            <div className="mb-5 rounded-xl border border-red/35 bg-red/9 px-3 py-3">
+              <div className="flex items-center justify-between gap-3">
+                <div className="text-xs uppercase tracking-wider text-red">
+                  Last encode failed · {relativeTime(lastFailure.completed_at)}
+                </div>
+                {file.candidate_state === "candidate" && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setQueueOpen(true)}
+                    className="h-7 text-xs"
+                  >
+                    Try again
+                  </Button>
+                )}
+              </div>
+              {lastFailure.error_summary && (
+                <div className="text-sm text-text mt-1 leading-relaxed">
+                  {lastFailure.error_summary}
+                </div>
+              )}
+              <div className="text-xs font-mono text-muted-fg mt-1 wrap-anywhere">
+                {lastFailure.error_message ?? "No further detail was recorded."}
+              </div>
+            </div>
+          )}
+
+          {file.link_count > 1 && (
+            <div className="mb-5 rounded-xl border border-gold/30 bg-gold/10 px-3 py-3 text-sm text-muted-fg">
+              This file has {file.link_count} hard links. Re-encoding it frees
+              no space until the other copies are deleted.
+            </div>
+          )}
+
           <DetailSection title="Video">
             <DetailRow label="Codec" value={file.video_codec} mono />
             <DetailRow label="Profile" value={file.video_codec_profile} mono />
@@ -690,13 +547,12 @@ function FilePageContent() {
       <EditPosterDialog
         open={editOpen}
         onOpenChange={setEditOpen}
-        title={metadataKey}
+        key={metadataKey}
+        metadataKey={metadataKey}
         mediaType={mediaType}
         currentPosterPath={file.poster_path}
         currentBackdropPath={file.backdrop_path}
-        onSaved={() =>
-          void queryClient.invalidateQueries({ queryKey: ["file", id] })
-        }
+        onSaved={() => void invalidateMedia(queryClient)}
       />
 
       <QueueConfirmDialog
@@ -705,10 +561,12 @@ function FilePageContent() {
         selectedFiles={[file]}
         profiles={profiles}
         subtitle="Review the file. Nothing runs until you confirm."
-        showSafetyNote
-        onConfirm={async (profileId) => {
-          await queueMutation.mutateAsync(profileId);
-        }}
+        onConfirm={(profileId) =>
+          queueMutation.mutateAsync({
+            selection: { file_ids: [file.id] },
+            profileId,
+          })
+        }
       />
     </div>
   );

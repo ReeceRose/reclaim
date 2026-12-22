@@ -213,9 +213,9 @@ func replacedEventMessage(count int, net int64) string {
 	files := fmt.Sprintf("%d file(s)", count)
 	switch {
 	case net > 0:
-		return fmt.Sprintf("Replaced %s, reclaiming %s", files, formatBytes(net))
+		return fmt.Sprintf("Replaced %s, reclaiming %s", files, media.FormatBytes(net))
 	case net < 0:
-		return fmt.Sprintf("Replaced %s, using %s more", files, formatBytes(-net))
+		return fmt.Sprintf("Replaced %s, using %s more", files, media.FormatBytes(-net))
 	default:
 		return fmt.Sprintf("Replaced %s, no size change", files)
 	}
@@ -225,25 +225,10 @@ func replacedEventMessage(count int, net int64) string {
 func deltaLabel(delta int64) string {
 	switch {
 	case delta > 0:
-		return formatBytes(delta) + " reclaimed"
+		return media.FormatBytes(delta) + " reclaimed"
 	case delta < 0:
-		return formatBytes(-delta) + " larger"
+		return media.FormatBytes(-delta) + " larger"
 	default:
 		return "no size change"
 	}
-}
-
-// formatBytes renders a byte count for an event message. Event text is stored
-// as written, so it is formatted here rather than left to the client.
-func formatBytes(n int64) string {
-	const unit = 1024
-	if n < unit {
-		return fmt.Sprintf("%d B", n)
-	}
-	div, exp := int64(unit), 0
-	for v := n / unit; v >= unit; v /= unit {
-		div *= unit
-		exp++
-	}
-	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
 }

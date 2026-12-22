@@ -20,8 +20,18 @@ import (
 )
 
 type createJobsRequest struct {
-	FileIDs   []int64 `json:"file_ids"`
-	ProfileID *int64  `json:"profile_id"`
+	FileIDs   []int64              `json:"file_ids"`
+	Filter    *candidateFilterBody `json:"filter"`
+	ProfileID *int64               `json:"profile_id"`
+}
+
+type candidateFilterBody struct {
+	LibraryType string `json:"library_type"`
+	VideoCodec  string `json:"video_codec"`
+	Height      string `json:"height"`
+	Search      string `json:"search"`
+	Series      string `json:"series"`
+	Season      *int   `json:"season"`
 }
 
 // handleCreateJobs enqueues one job per eligible file and echoes the resolved
@@ -33,8 +43,29 @@ func (s *Server) handleCreateJobs(c *echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return badRequest(c, "invalid JSON body")
 	}
-	if len(req.FileIDs) == 0 {
-		return badRequest(c, "file_ids must not be empty")
+	switch {
+	case len(req.FileIDs) > 0 && req.Filter != nil:
+		return badRequest(c, "specify file_ids or filter, not both")
+	case len(req.FileIDs) == 0 && req.Filter == nil:
+		return badRequest(c, "file_ids or filter is required")
+	case req.Filter != nil:
+		if req.Filter.Season != nil && req.Filter.Series == "" {
+			return badRequest(c, "filter.season requires filter.series")
+		}
+		matches, err := s.store.Media.AllCandidates(ctx, store.CandidateFilter{
+			LibraryType: req.Filter.LibraryType,
+			VideoCodec:  req.Filter.VideoCodec,
+			Height:      req.Filter.Height,
+			Search:      req.Filter.Search,
+			SeriesTitle: req.Filter.Series,
+			Season:      req.Filter.Season,
+		})
+		if err != nil {
+			return badRequest(c, err.Error())
+		}
+		for i := range matches {
+			req.FileIDs = append(req.FileIDs, matches[i].ID)
+		}
 	}
 
 	// Resolve the profile: explicit id, else the default.
@@ -42,7 +73,7 @@ func (s *Server) handleCreateJobs(c *echo.Context) error {
 	var err error
 	if req.ProfileID != nil {
 		profile, err = s.store.Profiles.GetByID(ctx, *req.ProfileID)
-		if errors.Is(err, store.ErrNotFound) {
+		if errors.Is(err, store.ErrNotFound) || (err == nil && profile.Deleted) {
 			return badRequest(c, "profile not found")
 		}
 	} else {
@@ -200,9 +231,16 @@ func parseJobFilter(c *echo.Context) (store.JobFilter, error) {
 	if raw := c.QueryParam("profile_id"); raw != "" {
 		id, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil {
-			return f, badRequest(c, "invalid profile_id")
+			return f, errors.New("invalid profile_id")
 		}
 		f.ProfileID = id
+	}
+	if raw := c.QueryParam("media_file_id"); raw != "" {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil {
+			return f, errors.New("invalid media_file_id")
+		}
+		f.MediaFileID = id
 	}
 	return f, nil
 }
@@ -216,13 +254,13 @@ func (s *Server) handleListJobs(c *echo.Context) error {
 
 	limit, offset, err := parseLimitOffset(c, defaultPageLimit, maxPageLimit)
 	if err != nil {
-		return err
+		return badRequest(c, err.Error())
 	}
 
 	statuses := parseStatusFilter(c.QueryParam("status"))
 	filter, err := parseJobFilter(c)
 	if err != nil {
-		return err
+		return badRequest(c, err.Error())
 	}
 	orderBy := ""
 	if c.QueryParam("order") == "recent" {
@@ -293,87 +331,20 @@ func (s *Server) handleListJobs(c *echo.Context) error {
 	}
 
 	if includesStatus(statuses, string(ijobs.StatusQueued)) {
-		queueJobs, err := s.store.Jobs.ListWithPath(ctx, store.JobListQuery{
-			Statuses: []string{string(ijobs.StatusQueued), string(ijobs.StatusRunning)},
-			NoLimit:  true,
-		})
-		if err == nil {
-			var queueTotalEstimated int64
-			var queuedCount, queuedOriginal, queuedPredictedSavings int64
-			var runningLeft time.Duration
-			var forcedDurations, queuedDurations []time.Duration
-			for i := range queueJobs {
-				dto := toJobDTO(&queueJobs[i], positions[queueJobs[i].ID], lookup)
-				switch queueJobs[i].Status {
-				case string(ijobs.StatusQueued):
-					queuedCount++
-					// Byte totals are queued-only, matching queued_count. The
-					// running job's bytes are already partly on disk as the temp
-					// output, so counting them as outstanding would overstate.
-					queuedOriginal += queueJobs[i].OriginalSizeBytes
-					if dto.PredictedSavingsBytes != nil {
-						queuedPredictedSavings += *dto.PredictedSavingsBytes
-					}
-					if dto.EstimatedDurationSeconds != nil {
-						queueTotalEstimated += *dto.EstimatedDurationSeconds
-						d := time.Duration(*dto.EstimatedDurationSeconds) * time.Second
-						if queueJobs[i].Forced {
-							forcedDurations = append(forcedDurations, d)
-						} else {
-							queuedDurations = append(queuedDurations, d)
-						}
-					}
-				case string(ijobs.StatusRunning):
-					if dto.EstimatedDurationSeconds != nil {
-						remaining := *dto.EstimatedDurationSeconds
-						if queueJobs[i].StartedAt != nil {
-							elapsed := time.Now().Unix() - *queueJobs[i].StartedAt
-							remaining -= elapsed
-							if remaining < 0 {
-								remaining = 0
-							}
-						}
-						queueTotalEstimated += remaining
-						runningLeft += time.Duration(remaining) * time.Second
-					}
-				}
-			}
-			if queueTotalEstimated > 0 {
-				resp["queue_total_estimated_seconds"] = queueTotalEstimated
-				now := time.Now().In(s.live.Location())
-				var resumeAt time.Time
-				held := false
-				if pause, err := s.store.Settings.QueuePause(ctx); err == nil && pause.ActiveAt(now.Unix()) {
-					if pause.ResumeAt != nil {
-						resumeAt = time.Unix(*pause.ResumeAt, 0)
-					} else {
-						held = len(queuedDurations) > 0
-					}
-				}
-				if !held {
-					finish := config.ProjectQueueFinish(
-						now,
-						s.live.EncodeWindowStart(), s.live.EncodeWindowEnd(),
-						runningLeft, forcedDurations, queuedDurations, resumeAt,
-					)
-					resp["queue_estimated_finish_at"] = finish.Unix()
-				}
-			}
-			if queuedCount > 0 {
-				resp["queued_count"] = queuedCount
-				resp["queue_total_original_bytes"] = queuedOriginal
-				resp["queue_total_predicted_savings_bytes"] = queuedPredictedSavings
-			}
+		if err := s.addQueueSummary(ctx, resp, lookup); err != nil {
+			return serverError(c, err)
 		}
 	}
 
 	if includesStatus(statuses, string(ijobs.StatusCompleted)) ||
-		includesStatus(statuses, string(ijobs.StatusFailed)) {
+		includesStatus(statuses, string(ijobs.StatusFailed)) ||
+		includesStatus(statuses, string(ijobs.StatusSkipped)) {
 		if h, err := s.store.Jobs.HistorySummary(ctx, statuses, filter); err == nil {
 			resp["history"] = historySummaryDTO{
 				CompletedCount:    h.CompletedCount,
 				FailedCount:       h.FailedCount,
 				CancelledCount:    h.CancelledCount,
+				SkippedCount:      h.SkippedCount,
 				OriginalSizeBytes: h.OriginalSizeBytes,
 				OutputSizeBytes:   h.OutputSizeBytes,
 				BytesSaved:        h.OriginalSizeBytes - h.OutputSizeBytes,
@@ -385,6 +356,85 @@ func (s *Server) handleListJobs(c *echo.Context) error {
 		}
 	}
 	return c.JSON(http.StatusOK, resp)
+}
+
+// addQueueSummary totals the whole queue, whatever filter the page request
+// carries, and projects when it will finish.
+func (s *Server) addQueueSummary(ctx context.Context, resp map[string]any, lookup *media.EncodeRateLookup) error {
+	queueJobs, err := s.store.Jobs.ListWithPath(ctx, store.JobListQuery{
+		Statuses: []string{string(ijobs.StatusQueued), string(ijobs.StatusRunning)},
+		NoLimit:  true,
+	})
+	if err != nil {
+		return err
+	}
+	var queueTotalEstimated int64
+	var queuedCount, queuedOriginal, queuedPredictedSavings int64
+	var runningLeft time.Duration
+	var forcedDurations, queuedDurations []time.Duration
+	for i := range queueJobs {
+		dto := toJobDTO(&queueJobs[i], 0, lookup)
+		switch queueJobs[i].Status {
+		case string(ijobs.StatusQueued):
+			queuedCount++
+			// Byte totals are queued-only, matching queued_count. The
+			// running job's bytes are already partly on disk as the temp
+			// output, so counting them as outstanding would overstate.
+			queuedOriginal += queueJobs[i].OriginalSizeBytes
+			if dto.PredictedSavingsBytes != nil {
+				queuedPredictedSavings += *dto.PredictedSavingsBytes
+			}
+			if dto.EstimatedDurationSeconds != nil {
+				queueTotalEstimated += *dto.EstimatedDurationSeconds
+				d := time.Duration(*dto.EstimatedDurationSeconds) * time.Second
+				if queueJobs[i].Forced {
+					forcedDurations = append(forcedDurations, d)
+				} else {
+					queuedDurations = append(queuedDurations, d)
+				}
+			}
+		case string(ijobs.StatusRunning):
+			if dto.EstimatedDurationSeconds != nil {
+				remaining := *dto.EstimatedDurationSeconds
+				if queueJobs[i].StartedAt != nil {
+					elapsed := time.Now().Unix() - *queueJobs[i].StartedAt
+					remaining -= elapsed
+					if remaining < 0 {
+						remaining = 0
+					}
+				}
+				queueTotalEstimated += remaining
+				runningLeft += time.Duration(remaining) * time.Second
+			}
+		}
+	}
+	if queueTotalEstimated > 0 {
+		resp["queue_total_estimated_seconds"] = queueTotalEstimated
+		now := time.Now().In(s.live.Location())
+		var resumeAt time.Time
+		held := false
+		if pause, err := s.store.Settings.QueuePause(ctx); err == nil && pause.ActiveAt(now.Unix()) {
+			if pause.ResumeAt != nil {
+				resumeAt = time.Unix(*pause.ResumeAt, 0)
+			} else {
+				held = len(queuedDurations) > 0
+			}
+		}
+		if !held {
+			finish := config.ProjectQueueFinish(
+				now,
+				s.live.EncodeWindowStart(), s.live.EncodeWindowEnd(),
+				runningLeft, forcedDurations, queuedDurations, resumeAt,
+			)
+			resp["queue_estimated_finish_at"] = finish.Unix()
+		}
+	}
+	if queuedCount > 0 {
+		resp["queued_count"] = queuedCount
+		resp["queue_total_original_bytes"] = queuedOriginal
+		resp["queue_total_predicted_savings_bytes"] = queuedPredictedSavings
+	}
+	return nil
 }
 
 // filteredQueueDTO totals the queued jobs a filtered GET /api/jobs matches,
@@ -674,9 +724,9 @@ func (h historySelection) resolve(ctx context.Context, st *store.Store, allowed 
 		return nil, "job_ids or filter is required", nil
 	}
 	switch h.Status {
-	case "", string(ijobs.StatusCompleted), string(ijobs.StatusFailed):
+	case "", string(ijobs.StatusCompleted), string(ijobs.StatusFailed), string(ijobs.StatusSkipped):
 	default:
-		return nil, `status must be "completed", "failed", or empty`, nil
+		return nil, `status must be "completed", "failed", "skipped", or empty`, nil
 	}
 	var statuses []string
 	for _, a := range allowed {
@@ -720,7 +770,7 @@ func (s *Server) handleRetryJobs(c *echo.Context) error {
 			return p, nil
 		}
 		p, err := s.store.Profiles.GetByID(ctx, id)
-		if errors.Is(err, store.ErrNotFound) {
+		if errors.Is(err, store.ErrNotFound) || (err == nil && p.Deleted) {
 			p, err = s.store.Profiles.GetDefault(ctx)
 		}
 		if err != nil {
@@ -793,7 +843,7 @@ func (s *Server) handleDismissJobs(c *echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return badRequest(c, "invalid JSON body")
 	}
-	ids, msg, err := req.resolve(ctx, s.store, ijobs.StatusCompleted, ijobs.StatusFailed)
+	ids, msg, err := req.resolve(ctx, s.store, ijobs.StatusCompleted, ijobs.StatusFailed, ijobs.StatusSkipped)
 	if err != nil {
 		return serverError(c, err)
 	}

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"strconv"
 
 	"github.com/labstack/echo/v5"
@@ -16,7 +17,7 @@ func parseLimitOffset(c *echo.Context, defaultLimit, maxLimit int) (limit, offse
 	if v := c.QueryParam("limit"); v != "" {
 		n, parseErr := strconv.Atoi(v)
 		if parseErr != nil || n < 1 {
-			return 0, 0, badRequest(c, "limit must be a positive integer")
+			return 0, 0, errors.New("limit must be a positive integer")
 		}
 		limit = n
 	}
@@ -28,7 +29,7 @@ func parseLimitOffset(c *echo.Context, defaultLimit, maxLimit int) (limit, offse
 	if v := c.QueryParam("offset"); v != "" {
 		n, parseErr := strconv.Atoi(v)
 		if parseErr != nil || n < 0 {
-			return 0, 0, badRequest(c, "offset must be a non-negative integer")
+			return 0, 0, errors.New("offset must be a non-negative integer")
 		}
 		offset = n
 	}

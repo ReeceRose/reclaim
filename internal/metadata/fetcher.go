@@ -11,6 +11,8 @@ import (
 	"reclaim/internal/tmdb"
 )
 
+const noMatchRetryDays = 30
+
 type Fetcher struct {
 	store      *store.Store
 	moviesPath string
@@ -84,9 +86,6 @@ func (f *Fetcher) fetchMissing(ctx context.Context, client *tmdb.Client) error {
 			return ctx.Err()
 		}
 		entry, ok := existingMap[title]
-		if ok && entry.NoMatch {
-			continue
-		}
 		if ok && !isStale(entry, now) {
 			continue
 		}
@@ -117,9 +116,6 @@ func (f *Fetcher) fetchMissing(ctx context.Context, client *tmdb.Client) error {
 			return ctx.Err()
 		}
 		entry, ok := existingMap[key]
-		if ok && entry.NoMatch {
-			continue
-		}
 		if ok && !isStale(entry, now) {
 			continue
 		}
@@ -237,6 +233,9 @@ func (f *Fetcher) RefreshKey(ctx context.Context, key, mediaType string) error {
 }
 
 func isStale(e *store.StaleEntry, now int64) bool {
+	if e.NoMatch {
+		return !e.IsManual && (now-e.FetchedAt)/86400 > noMatchRetryDays
+	}
 	if e.FetchedAt == 0 {
 		return true
 	}

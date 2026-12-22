@@ -2,7 +2,6 @@
 
 import {
   useMutation,
-  useQuery,
   useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
@@ -12,6 +11,7 @@ import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useIsScanning } from "@/hooks/use-scan-state";
 import { api } from "@/lib/api";
 import { CODEC_COLORS, codecCSSColor, isEfficientCodec } from "@/lib/codec";
 import {
@@ -20,6 +20,8 @@ import {
   formatPct,
   resolutionBucketLabel,
 } from "@/lib/format";
+import { apiErrorMessage } from "@/lib/query-errors";
+import { queryKeys } from "@/lib/query-keys";
 
 function DashboardSkeleton() {
   return (
@@ -84,7 +86,7 @@ function DashboardSkeleton() {
 function DashboardContent() {
   const qc = useQueryClient();
   const { data: stats } = useSuspenseQuery({
-    queryKey: ["stats"],
+    queryKey: queryKeys.stats,
     queryFn: api.stats,
     staleTime: 30_000,
   });
@@ -108,22 +110,19 @@ function DashboardContent() {
     1,
   );
 
-  const { data: isScanning } = useQuery<boolean>({
-    queryKey: ["scanning"],
-    queryFn: () => false,
-    initialData: false,
-    staleTime: Infinity,
-    gcTime: Infinity,
-  });
+  const isScanning = useIsScanning();
 
   const scanMutation = useMutation({
     mutationFn: api.scan,
     onSuccess: () => {
-      qc.setQueryData(["scanning"], true);
-      qc.setQueryData(["scan_progress"], null);
+      qc.setQueryData(queryKeys.scanning, true);
+      qc.setQueryData(queryKeys.scanProgress, null);
       toast.success("Scan started");
     },
-    onError: () => toast.error("Scan failed to start"),
+    onError: (err) =>
+      toast.error("Scan failed to start", {
+        description: apiErrorMessage(err),
+      }),
   });
 
   if (stats.total_files === 0) {
@@ -146,17 +145,18 @@ function DashboardContent() {
         </div>
         <div>
           <div className="text-base font-semibold text-text">
-            No files indexed yet
+            {isScanning ? "Scanning your library…" : "No files indexed yet"}
           </div>
           <div className="text-sm text-muted-dim mt-1 max-w-2xs">
-            Trigger a scan to get started — Reclaim will walk your library and
-            rank files by predicted re-encode savings.
+            {isScanning
+              ? "Files appear here as they are indexed. A large library can take a while the first time."
+              : "Trigger a scan to get started — Reclaim will walk your library and rank files by predicted re-encode savings."}
           </div>
         </div>
         <Button
           variant="outline"
           onClick={() => scanMutation.mutate()}
-          disabled={scanMutation.isPending || !!isScanning}
+          disabled={scanMutation.isPending || isScanning}
           className="rounded-xl text-sm h-8 gap-1.5 mt-1"
         >
           <svg
@@ -201,7 +201,7 @@ function DashboardContent() {
             variant="outline"
             size="sm"
             onClick={() => scanMutation.mutate()}
-            disabled={scanMutation.isPending || !!isScanning}
+            disabled={scanMutation.isPending || isScanning}
             className="rounded-xl text-xs h-7 gap-1.5"
           >
             <svg
@@ -451,6 +451,7 @@ function DashboardContent() {
 export default function Page() {
   return (
     <div className="flex flex-col min-w-0">
+      <h1 className="sr-only">Overview</h1>
       <Suspense fallback={<DashboardSkeleton />}>
         <DashboardContent />
       </Suspense>

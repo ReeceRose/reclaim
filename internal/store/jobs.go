@@ -82,13 +82,14 @@ type JobFilter struct {
 	VideoCodec  string
 	EncodeCodec string // the target codec snapshotted on the job
 	ProfileID   int64
+	MediaFileID int64
 	ForcedOnly  bool
 }
 
 // Active reports whether any field narrows the list.
 func (f JobFilter) Active() bool {
 	return strings.TrimSpace(f.Search) != "" || f.LibraryType != "" ||
-		f.VideoCodec != "" || f.EncodeCodec != "" || f.ProfileID != 0 || f.ForcedOnly
+		f.VideoCodec != "" || f.EncodeCodec != "" || f.ProfileID != 0 || f.MediaFileID != 0 || f.ForcedOnly
 }
 
 // jobSourceCodecSQL is the codec a job encoded from. A completed job's media
@@ -196,6 +197,10 @@ func jobListWhere(statuses []string, f JobFilter) (string, []any) {
 		where += " AND j.profile_id = ?"
 		args = append(args, f.ProfileID)
 	}
+	if f.MediaFileID != 0 {
+		where += " AND j.media_file_id = ?"
+		args = append(args, f.MediaFileID)
+	}
 	if f.ForcedOnly {
 		where += " AND j.forced = 1"
 	}
@@ -226,6 +231,7 @@ type HistorySummary struct {
 	CompletedCount    int64
 	FailedCount       int64
 	CancelledCount    int64
+	SkippedCount      int64
 	OriginalSizeBytes int64
 	OutputSizeBytes   int64
 	EncodeSeconds     int64
@@ -240,6 +246,7 @@ func (j *Jobs) HistorySummary(ctx context.Context, statuses []string, f JobFilte
 			COALESCE(SUM(CASE WHEN j.status = 'completed' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN j.status = 'failed' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN j.status = 'cancelled' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN j.status = 'skipped' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN j.status = 'completed' THEN j.original_size_bytes ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN j.status = 'completed' THEN COALESCE(j.output_size_bytes, j.original_size_bytes) ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN j.status = 'completed' AND j.started_at IS NOT NULL AND j.completed_at > j.started_at
@@ -247,7 +254,7 @@ func (j *Jobs) HistorySummary(ctx context.Context, statuses []string, f JobFilte
 		FROM transcode_jobs j LEFT JOIN media_files m ON m.id = j.media_file_id` + where
 	var h HistorySummary
 	err := j.r.QueryRowContext(ctx, query, args...).Scan(
-		&h.CompletedCount, &h.FailedCount, &h.CancelledCount,
+		&h.CompletedCount, &h.FailedCount, &h.CancelledCount, &h.SkippedCount,
 		&h.OriginalSizeBytes, &h.OutputSizeBytes, &h.EncodeSeconds,
 	)
 	if err != nil {
@@ -418,8 +425,6 @@ func (j *Jobs) Transition(ctx context.Context, id int64, from, to string) error 
 	return nil
 }
 
-// SetOutputPath records the temp output path the worker is encoding to, so a
-// crash mid-encode leaves a breadcrumb the orphan sweep can reconcile.
 // SetEncodeSettings restamps a job's encode snapshot with the settings the
 // worker is about to run. The worker encodes with the live profile, which may
 // have been edited — even switched codec — since the job was queued; recording
@@ -454,6 +459,8 @@ func (j *Jobs) encodeCodecTx(ctx context.Context, tx *sql.Tx, id int64) (string,
 	return string(media.NormalizeTargetCodec(codec)), nil
 }
 
+// SetOutputPath records the temp output path the worker is encoding to, so a
+// crash mid-encode leaves a breadcrumb the orphan sweep can reconcile.
 func (j *Jobs) SetOutputPath(ctx context.Context, id int64, path string) error {
 	_, err := j.w.ExecContext(ctx,
 		"UPDATE transcode_jobs SET output_path = ? WHERE id = ?", path, id,
@@ -468,6 +475,14 @@ func (j *Jobs) ClearOutputPath(ctx context.Context, id int64) error {
 		"UPDATE transcode_jobs SET output_path = NULL WHERE id = ?", id,
 	)
 	return err
+}
+
+// Requeue puts an interrupted job back in the queue at the place it held, with
+// its progress and output cleared.
+func (j *Jobs) Requeue(ctx context.Context, id int64) error {
+	return j.terminal(ctx, id, "queued", []string{"running", "verifying"},
+		`started_at = NULL, progress_percent = 0, output_path = NULL,
+		 error_message = NULL, verification_result = NULL`)
 }
 
 // SetCommitError records a post-swap DB failure on a verifying job without

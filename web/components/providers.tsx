@@ -11,13 +11,14 @@ import { toast } from "sonner";
 import { Toaster } from "@/components/ui/sonner";
 import { ApiError, type Session } from "@/lib/api";
 import { apiErrorMessage } from "@/lib/query-errors";
+import { queryKeys } from "@/lib/query-keys";
 
 function handleQueryAuthError(qc: QueryClient, error: unknown) {
   if (error instanceof ApiError && error.status === 401) {
-    qc.setQueryData<Session>(["session"], (old) =>
+    qc.setQueryData<Session>(queryKeys.session, (old) =>
       old ? { ...old, authenticated: false, username: null } : old,
     );
-    qc.invalidateQueries({ queryKey: ["session"] });
+    qc.invalidateQueries({ queryKey: queryKeys.session });
     return true;
   }
   return false;

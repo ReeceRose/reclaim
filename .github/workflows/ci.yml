@@ -91,6 +91,9 @@ jobs:
       - name: Type check
         run: pnpm run type-check
 
+      - name: Test
+        run: pnpm run test
+
       - name: Build
         run: pnpm run build
 
@@ -128,6 +131,8 @@ jobs:
           context: .
           target: release-prebuilt
           push: false
+          load: true
+          tags: reclaim:ci
           provenance: false
           sbom: false
           build-args: |
@@ -135,6 +140,26 @@ jobs:
             COMMIT=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Start image as different users
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        run: |
+          for ids in 1000:1000 1001:1001 1001:1000 99:100 568:568; do
+            echo "::group::PUID:PGID $ids"
+            docker run -d --name smoke -p 8080:8080 \
+              -e PUID="${ids%:*}" -e PGID="${ids#*:}" \
+              -e MOVIES_PATH=/movies -e TV_PATH=/tv -e DB_PATH=/data/reclaim.db \
+              --tmpfs /movies --tmpfs /tv reclaim:ci
+            ok=
+            for _ in $(seq 1 30); do
+              if curl -fsS http://127.0.0.1:8080/healthz; then ok=1; break; fi
+              sleep 1
+            done
+            docker logs smoke
+            docker rm -f smoke
+            echo "::endgroup::"
+            [ -n "$ok" ] || { echo "image did not start with PUID:PGID $ids"; exit 1; }
+          done
 
       - name: Log in to GHCR
         if: startsWith(github.ref, 'refs/tags/v')

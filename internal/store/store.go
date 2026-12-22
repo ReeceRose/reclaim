@@ -164,7 +164,7 @@ func (s *Store) CompleteJob(ctx context.Context, jobID, outputSize, completedAt 
 
 // FailJob atomically marks a job failed and inserts a job_failed event.
 // Returns the new event ID for broadcasting.
-func (s *Store) FailJob(ctx context.Context, jobID int64, errMsg string, failedAt int64, meta string) (int64, error) {
+func (s *Store) FailJob(ctx context.Context, jobID int64, errMsg string, failedAt int64, eventMsg, meta string) (int64, error) {
 	tx, err := s.w.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -173,7 +173,29 @@ func (s *Store) FailJob(ctx context.Context, jobID int64, errMsg string, failedA
 	if err := s.Jobs.MarkFailedTx(ctx, tx, jobID, errMsg, failedAt); err != nil {
 		return 0, err
 	}
-	id, err := s.Events.InsertTx(ctx, tx, EventJobFailed, SeverityError, errMsg, meta)
+	id, err := s.Events.InsertTx(ctx, tx, EventJobFailed, SeverityError, eventMsg, meta)
+	if err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
+}
+
+// SkipJob marks a verifying job skipped and records why. originalSize is the
+// source size it was measured against: a skip excludes the file from the
+// candidates only while the file is still that size.
+func (s *Store) SkipJob(ctx context.Context, jobID, originalSize, outputSize int64, reason string, at int64, meta string) (int64, error) {
+	tx, err := s.w.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	if err := terminalTx(ctx, tx, jobID, "skipped", []string{"verifying"},
+		"original_size_bytes = ?, output_size_bytes = ?, error_message = ?, completed_at = ?, output_path = NULL",
+		originalSize, outputSize, reason, at,
+	); err != nil {
+		return 0, err
+	}
+	id, err := s.Events.InsertTx(ctx, tx, EventJobSkipped, SeverityInfo, reason, meta)
 	if err != nil {
 		return 0, err
 	}

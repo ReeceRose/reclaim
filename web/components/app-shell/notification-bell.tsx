@@ -10,7 +10,7 @@ export function NotificationBell({
       type="button"
       onClick={onClick}
       className="relative w-7 h-7 flex items-center justify-center rounded-lg text-muted-fg hover:text-text hover:bg-surface-2 transition-colors shrink-0 cursor-pointer"
-      aria-label="Events"
+      aria-label={unreadCount > 0 ? `Events, ${unreadCount} unread` : "Events"}
     >
       <svg
         aria-hidden="true"
@@ -26,7 +26,7 @@ export function NotificationBell({
       {unreadCount > 0 && (
         <span
           className="absolute -top-1 -right-1 h-4 min-w-4 px-1 rounded-full text-xs font-bold leading-none grid place-items-center tabular-nums"
-          style={{ background: "var(--brand)", color: "var(--on-brand)" }}
+          style={{ background: "var(--brand-2)", color: "var(--on-brand)" }}
         >
           {unreadCount > 9 ? "9+" : unreadCount}
         </span>

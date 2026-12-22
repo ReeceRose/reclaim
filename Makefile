@@ -1,7 +1,7 @@
 -include .env
 export
 
-.PHONY: dev build test test-race lint lint-go lint-web lint-landing clean help migrate-new migrate-up migrate-status
+.PHONY: dev build test test-web test-race lint lint-go lint-web lint-landing clean help migrate-new migrate-up migrate-status
 
 GOOSE := go run github.com/pressly/goose/v3/cmd/goose@v3.26.0
 MIGRATIONS_DIR := internal/store/migrations
@@ -50,6 +50,10 @@ build:
 ## test: run all tests
 test:
 	go test ./...
+
+## test-web: unit tests for web/lib
+test-web:
+	cd web && pnpm run test
 
 ## test-race: race detector on concurrency-sensitive packages (P9 CI gate)
 test-race:

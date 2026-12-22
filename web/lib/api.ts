@@ -31,10 +31,15 @@ export function isNetworkError(error: unknown): boolean {
   return error instanceof NetworkError;
 }
 
+export interface RequestOptions {
+  signal?: AbortSignal;
+}
+
 async function request<T>(
   method: string,
   path: string,
   body?: unknown,
+  options?: RequestOptions,
 ): Promise<T> {
   let res: Response;
   try {
@@ -43,8 +48,10 @@ async function request<T>(
       credentials: "include",
       headers: body ? { "Content-Type": "application/json" } : undefined,
       body: body ? JSON.stringify(body) : undefined,
+      signal: options?.signal,
     });
   } catch (err) {
+    if (options?.signal?.aborted) throw err;
     throw new NetworkError(err);
   }
 
@@ -271,6 +278,8 @@ export interface MediaFile {
   audio_channels: number | null;
   container_format: string | null;
   is_efficient_codec: boolean;
+  link_count: number;
+  metadata_key: string;
   predicted_savings_bytes: number;
   /** Default-profile encode time estimate; candidates list only. */
   estimated_encode_seconds?: number;
@@ -299,6 +308,7 @@ export type CandidateState =
   | "unknown_codec"
   | "queued"
   | "completed"
+  | "no_savings"
   | "missing";
 
 export interface KeysetCursor {
@@ -379,6 +389,12 @@ export interface GroupedFiles {
   total_count?: number;
 }
 
+export type SeriesSort =
+  | "title_asc"
+  | "size_desc"
+  | "savings_desc"
+  | "episodes_desc";
+
 /** TVProgress narrows a grouped TV view by how far through re-encoding it is. */
 export type TVProgress = "converted" | "partial" | "unconverted" | "missing";
 
@@ -442,6 +458,7 @@ export interface Job {
   progress_percent: number;
   output_path: string | null;
   error_message: string | null;
+  error_summary?: string;
   verification_result: string | null;
   source_path: string | null;
   queue_position: number;
@@ -461,6 +478,7 @@ export interface HistorySummary {
   completed_count: number;
   failed_count: number;
   cancelled_count: number;
+  skipped_count: number;
   original_size_bytes: number;
   output_size_bytes: number;
   bytes_saved: number;
@@ -487,8 +505,24 @@ export interface JobFilter {
   video_codec?: string;
   encode_codec?: string;
   profile_id?: number;
+  media_file_id?: number;
   forced?: boolean;
 }
+
+export type HistoryStatus = "completed" | "failed" | "skipped";
+
+export interface CandidateSelectionFilter {
+  library_type?: string;
+  video_codec?: string;
+  height?: string;
+  search?: string;
+  series?: string;
+  season?: number;
+}
+
+export type CandidateSelection =
+  | { file_ids: number[] }
+  | { filter: CandidateSelectionFilter };
 
 export interface FilteredQueueSummary {
   count: number;
@@ -501,7 +535,7 @@ export type QueueSelection = { job_ids: number[] } | { filter: JobFilter };
 
 export type HistorySelection =
   | { job_ids: number[] }
-  | { filter: JobFilter; status: "" | "completed" | "failed" };
+  | { filter: JobFilter; status: "" | HistoryStatus };
 
 export interface RetryJobsResult {
   queued: number;
@@ -552,6 +586,7 @@ export interface Settings {
   notify_delay_seconds: number;
   notify_webhook_url: string;
   notify_webhook_format: WebhookFormat;
+  notify_job_failed: boolean;
 }
 
 export type QueuePauseState = Pick<
@@ -643,6 +678,7 @@ export interface AppEvent {
     | "job_completed"
     | "job_failed"
     | "job_cancelled"
+    | "job_skipped"
     | "scan_completed"
     | "orphan_restored"
     | "missing_pruned"
@@ -704,7 +740,8 @@ function buildQuery(params: Record<string, any>): string {
 
 export const api = {
   // Auth
-  session: () => request<Session>("GET", "/api/session"),
+  session: (o?: RequestOptions) =>
+    request<Session>("GET", "/api/session", undefined, o),
   setup: (username: string, password: string) =>
     request<{ username: string }>("POST", "/api/setup", { username, password }),
   login: (username: string, password: string) =>
@@ -717,18 +754,35 @@ export const api = {
     }),
 
   // Read side
-  stats: () => request<Stats>("GET", "/api/stats"),
-  savings: (days?: number) =>
-    request<SavingsReport>("GET", `/api/stats/savings${buildQuery({ days })}`),
-  files: (filters: FileFilters & { limit?: number; offset?: number }) =>
-    request<FilesPage>("GET", `/api/files${buildQuery(filters)}`),
+  stats: (o?: RequestOptions) =>
+    request<Stats>("GET", "/api/stats", undefined, o),
+  savings: (days?: number, o?: RequestOptions) =>
+    request<SavingsReport>(
+      "GET",
+      `/api/stats/savings${buildQuery({ days })}`,
+      undefined,
+      o,
+    ),
+  files: (
+    filters: FileFilters & { limit?: number; offset?: number },
+    o?: RequestOptions,
+  ) =>
+    request<FilesPage>("GET", `/api/files${buildQuery(filters)}`, undefined, o),
   groupedFiles: (
     filters: FileFilters & {
       progress?: TVProgress | "";
+      series?: string;
       limit?: number;
       offset?: number;
     },
-  ) => request<GroupedFiles>("GET", `/api/files/grouped${buildQuery(filters)}`),
+    o?: RequestOptions,
+  ) =>
+    request<GroupedFiles>(
+      "GET",
+      `/api/files/grouped${buildQuery(filters)}`,
+      undefined,
+      o,
+    ),
   groupedFileEpisodes: (
     filters: FileFilters & {
       series: string;
@@ -736,23 +790,37 @@ export const api = {
       limit?: number;
       offset?: number;
     },
+    o?: RequestOptions,
   ) =>
     request<GroupedSeasonEpisodes>(
       "GET",
       `/api/files/grouped/episodes${buildQuery(filters)}`,
+      undefined,
+      o,
     ),
-  groupedFileSeasons: (series: string) =>
+  groupedFileSeasons: (series: string, o?: RequestOptions) =>
     request<{ seasons: LibrarySeasonGroup[] }>(
       "GET",
       `/api/files/grouped/seasons${buildQuery({ series })}`,
+      undefined,
+      o,
     ),
-  seasonsRanked: (params: {
-    sort?: "size_desc" | "savings_desc";
-    search?: string;
-    progress?: TVProgress | "";
-    limit?: number;
-    offset?: number;
-  }) => request<RankedSeasons>("GET", `/api/seasons${buildQuery(params)}`),
+  seasonsRanked: (
+    params: {
+      sort?: "size_desc" | "savings_desc";
+      search?: string;
+      progress?: TVProgress | "";
+      limit?: number;
+      offset?: number;
+    },
+    o?: RequestOptions,
+  ) =>
+    request<RankedSeasons>(
+      "GET",
+      `/api/seasons${buildQuery(params)}`,
+      undefined,
+      o,
+    ),
   candidates: (
     filters: CandidateFilters & {
       limit?: number;
@@ -760,15 +828,26 @@ export const api = {
       after_savings?: number;
       after_id?: number;
     },
-  ) => request<CandidatesPage>("GET", `/api/candidates${buildQuery(filters)}`),
+    o?: RequestOptions,
+  ) =>
+    request<CandidatesPage>(
+      "GET",
+      `/api/candidates${buildQuery(filters)}`,
+      undefined,
+      o,
+    ),
   groupedCandidates: (
     filters: CandidateFilters & { limit?: number; offset?: number },
+    o?: RequestOptions,
   ) =>
     request<GroupedCandidates>(
       "GET",
       `/api/candidates/grouped${buildQuery(filters)}`,
+      undefined,
+      o,
     ),
-  file: (id: number) => request<MediaFile>("GET", `/api/files/${id}`),
+  file: (id: number, o?: RequestOptions) =>
+    request<MediaFile>("GET", `/api/files/${id}`, undefined, o),
 
   // Scanning
   scan: () => request<{ started: boolean; kind: string }>("POST", "/api/scan"),
@@ -776,7 +855,8 @@ export const api = {
     request<{ items: MediaFile[] }>("POST", "/api/files/rescan", { ids }),
 
   // Profiles
-  profiles: () => request<{ items: Profile[] }>("GET", "/api/profiles"),
+  profiles: (o?: RequestOptions) =>
+    request<{ items: Profile[] }>("GET", "/api/profiles", undefined, o),
   createProfile: (p: Omit<Profile, "id">) =>
     request<Profile>("POST", "/api/profiles", p),
   updateProfile: (id: number, p: Omit<Profile, "id">) =>
@@ -789,9 +869,9 @@ export const api = {
     ),
 
   // Jobs
-  createJobs: (fileIds: number[], profileId?: number) =>
+  createJobs: (selection: CandidateSelection, profileId?: number | null) =>
     request<CreateJobsResult>("POST", "/api/jobs", {
-      file_ids: fileIds,
+      ...selection,
       profile_id: profileId ?? null,
     }),
   jobs: (
@@ -801,10 +881,13 @@ export const api = {
       limit?: number;
       offset?: number;
     },
+    o?: RequestOptions,
   ) =>
     request<JobsListResult>(
       "GET",
       `/api/jobs${buildQuery({ ...params, forced: params?.forced || undefined })}`,
+      undefined,
+      o,
     ),
   reorderJobs: (selection: QueueSelection, position: QueuePosition) =>
     request<{ moved: number; position: QueuePosition }>(
@@ -838,21 +921,27 @@ export const api = {
   deleteJob: (id: number) => request<void>("DELETE", `/api/jobs/${id}`),
 
   // Events
-  events: (params?: {
-    after_id?: number;
-    limit?: number;
-    severity?: string;
-    type?: string;
-  }) =>
+  events: (
+    params?: {
+      after_id?: number;
+      limit?: number;
+      severity?: string;
+      type?: string;
+    },
+    o?: RequestOptions,
+  ) =>
     request<{ items: AppEvent[]; next_cursor?: number }>(
       "GET",
       `/api/events${buildQuery(params ?? {})}`,
+      undefined,
+      o,
     ),
   deleteEvent: (id: number) => request<void>("DELETE", `/api/events/${id}`),
   clearEvents: () => request<void>("DELETE", "/api/events"),
 
   // Settings
-  settings: () => request<Settings>("GET", "/api/settings"),
+  settings: (o?: RequestOptions) =>
+    request<Settings>("GET", "/api/settings", undefined, o),
   pauseQueue: (skipWindow: boolean) =>
     request<QueuePauseState>("POST", "/api/queue/pause", {
       skip_window: skipWindow,
@@ -860,7 +949,8 @@ export const api = {
   resumeQueue: () => request<QueuePauseState>("POST", "/api/queue/resume"),
 
   // Release notes (embedded changelog — no outbound request from the server)
-  releases: () => request<ReleasesResponse>("GET", "/api/releases"),
+  releases: (o?: RequestOptions) =>
+    request<ReleasesResponse>("GET", "/api/releases", undefined, o),
   markReleaseSeen: () => request<void>("POST", "/api/releases/seen"),
   updateSettings: (
     s: Partial<
@@ -880,6 +970,7 @@ export const api = {
         | "notify_delay_seconds"
         | "notify_webhook_url"
         | "notify_webhook_format"
+        | "notify_job_failed"
       >
     >,
   ) => request<Settings>("PUT", "/api/settings", s),
@@ -892,12 +983,19 @@ export const api = {
     request<{ sent: boolean }>("POST", "/api/settings/notify-test", webhook),
 
   // Metadata
-  getMetadata: (key: string) =>
-    request<MediaMetadata | null>("GET", `/api/metadata${buildQuery({ key })}`),
-  searchMetadata: (query: string, type: "tv" | "movie") =>
+  getMetadata: (key: string, o?: RequestOptions) =>
+    request<MediaMetadata | null>(
+      "GET",
+      `/api/metadata${buildQuery({ key })}`,
+      undefined,
+      o,
+    ),
+  searchMetadata: (query: string, type: "tv" | "movie", o?: RequestOptions) =>
     request<{ results: MetadataSearchResult[] }>(
       "GET",
       `/api/metadata/search${buildQuery({ query, type })}`,
+      undefined,
+      o,
     ),
   overrideMetadata: (
     key: string,

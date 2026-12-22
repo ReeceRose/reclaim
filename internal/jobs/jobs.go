@@ -13,15 +13,18 @@ const (
 	StatusCompleted Status = "completed"
 	StatusFailed    Status = "failed"
 	StatusCancelled Status = "cancelled"
+	StatusSkipped   Status = "skipped"
 )
 
 // transitions is the full legal state graph:
 //
 //	queued    → running, cancelled
-//	running   → verifying, failed, cancelled
-//	verifying → completed, failed, cancelled
+//	running   → verifying, failed, cancelled, queued
+//	verifying → completed, failed, cancelled, skipped, queued
 //
-// completed / failed / cancelled are terminal.
+// A job returns to queued when a clean shutdown interrupts it. skipped is a
+// verified encode that was no smaller than its source, so the original stayed.
+// completed / failed / cancelled / skipped are terminal.
 var transitions = map[Status]map[Status]bool{
 	StatusQueued: {
 		StatusRunning:   true,
@@ -31,15 +34,19 @@ var transitions = map[Status]map[Status]bool{
 		StatusVerifying: true,
 		StatusFailed:    true,
 		StatusCancelled: true,
+		StatusQueued:    true,
 	},
 	StatusVerifying: {
 		StatusCompleted: true,
 		StatusFailed:    true,
 		StatusCancelled: true,
+		StatusSkipped:   true,
+		StatusQueued:    true,
 	},
 	StatusCompleted: {},
 	StatusFailed:    {},
 	StatusCancelled: {},
+	StatusSkipped:   {},
 }
 
 // CanTransition reports whether moving from → to is legal. It is the single

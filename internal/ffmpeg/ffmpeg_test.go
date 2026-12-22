@@ -117,6 +117,26 @@ func TestEncodeArgsUsesProfileEncoder(t *testing.T) {
 	}
 }
 
+func TestEncodeArgsTagsHEVCForApplePlayers(t *testing.T) {
+	tests := []struct {
+		output, encoder string
+		want            bool
+	}{
+		{"out.mp4", "libx265", true},
+		{"out.M4V", "libx265", true},
+		{"out.mov", "", true},
+		{"out.mkv", "libx265", false},
+		{"out.mp4", "libsvtav1", false},
+	}
+	for _, tt := range tests {
+		args := encodeArgs(Options{InputPath: "in", OutputPath: tt.output, Encoder: tt.encoder, VideoStream: 1})
+		i := indexOf(args, "-tag:v:1")
+		if got := i >= 0 && args[i+1] == "hvc1"; got != tt.want {
+			t.Errorf("%s with %q: tagged = %v, want %v (%v)", tt.output, tt.encoder, got, tt.want, args)
+		}
+	}
+}
+
 func indexOf(ss []string, s string) int {
 	for i, v := range ss {
 		if v == s {

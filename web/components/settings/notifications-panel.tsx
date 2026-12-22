@@ -12,6 +12,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type { WebhookFormat } from "@/lib/api";
+import { formatDurationCompact } from "@/lib/format";
 import { LabelWithHelp } from "./help-tip";
 
 export const NOTIFY_DELAY_OPTIONS = [
@@ -31,16 +32,11 @@ const WEBHOOK_FORMATS: { value: WebhookFormat; label: string }[] = [
   { value: "ntfy", label: "ntfy" },
 ];
 
-// The backend accepts any delay up to 24h, so a value set outside the UI (or a
-// future option) still has to render as something.
-function normalizeDelay(seconds: number): string {
-  const value = String(seconds);
-  return NOTIFY_DELAY_OPTIONS.some((o) => o.value === value) ? value : "900";
-}
-
 export function NotificationsPanel({
   enabled,
   onEnabledChange,
+  jobFailed,
+  onJobFailedChange,
   delaySeconds,
   onDelaySecondsChange,
   webhookUrl,
@@ -54,6 +50,8 @@ export function NotificationsPanel({
 }: {
   enabled: boolean;
   onEnabledChange: (v: boolean) => void;
+  jobFailed: boolean;
+  onJobFailedChange: (v: boolean) => void;
   delaySeconds: number;
   onDelaySecondsChange: (v: number) => void;
   webhookUrl: string;
@@ -65,7 +63,13 @@ export function NotificationsPanel({
   onTest: () => void;
   isTesting: boolean;
 }) {
-  const delay = normalizeDelay(delaySeconds);
+  const delay = String(delaySeconds);
+  const delayOptions = NOTIFY_DELAY_OPTIONS.some((o) => o.value === delay)
+    ? NOTIFY_DELAY_OPTIONS
+    : [
+        ...NOTIFY_DELAY_OPTIONS,
+        { value: delay, label: formatDurationCompact(delaySeconds) },
+      ];
 
   return (
     <div
@@ -98,6 +102,7 @@ export function NotificationsPanel({
       <div className="mb-4">
         <LabelWithHelp
           label="Wait for the library to settle"
+          htmlFor="notify-delay"
           help={
             <>
               New arrivals are collected until nothing new has landed for this
@@ -114,11 +119,14 @@ export function NotificationsPanel({
           value={delay}
           onValueChange={(v) => onDelaySecondsChange(Number(v))}
         >
-          <SelectTrigger className="w-full rounded-xl text-sm sm:w-72">
+          <SelectTrigger
+            id="notify-delay"
+            className="w-full rounded-xl text-sm sm:w-72"
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {NOTIFY_DELAY_OPTIONS.map((o) => (
+            {delayOptions.map((o) => (
               <SelectItem key={o.value} value={o.value}>
                 {o.label}
               </SelectItem>
@@ -133,6 +141,7 @@ export function NotificationsPanel({
       <div className="mb-4 pt-4 border-t border-line">
         <LabelWithHelp
           label="Webhook (optional)"
+          htmlFor="notify-webhook"
           help={
             <>
               Where to send the notification besides the bell in the header.
@@ -146,6 +155,7 @@ export function NotificationsPanel({
         />
         <div className="flex items-center gap-2 flex-wrap">
           <Input
+            id="notify-webhook"
             type="url"
             inputMode="url"
             placeholder="https://discord.com/api/webhooks/…"
@@ -157,7 +167,10 @@ export function NotificationsPanel({
             value={webhookFormat}
             onValueChange={(v) => onWebhookFormatChange(v as WebhookFormat)}
           >
-            <SelectTrigger className="w-40 rounded-xl text-sm">
+            <SelectTrigger
+              aria-label="Webhook format"
+              className="w-40 rounded-xl text-sm"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -172,6 +185,26 @@ export function NotificationsPanel({
         <p className="text-xs text-muted-dim mt-1.5">
           The URL is stored on the server and survives restarts.
         </p>
+        <div className="flex items-start gap-2.5 mt-4">
+          <Checkbox
+            id="notify-job-failed"
+            checked={jobFailed}
+            onCheckedChange={(v) => onJobFailedChange(v === true)}
+            className="mt-0.5"
+          />
+          <div className="min-w-0">
+            <Label
+              htmlFor="notify-job-failed"
+              className="text-xs font-semibold"
+            >
+              Also send failed encodes to the webhook
+            </Label>
+            <p className="text-xs text-muted-dim mt-1">
+              One message per failed job, with the reason. Failures always show
+              in the bell, whether or not this is on.
+            </p>
+          </div>
+        </div>
       </div>
 
       <div className="flex items-center gap-2 flex-wrap">
@@ -180,7 +213,7 @@ export function NotificationsPanel({
           disabled={isSaving}
           className="rounded-xl"
           style={{
-            background: "linear-gradient(145deg, var(--brand), var(--brand-2))",
+            background: "var(--brand-gradient)",
           }}
         >
           {isSaving ? "Saving…" : "Save notifications"}

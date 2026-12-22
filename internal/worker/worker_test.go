@@ -743,7 +743,7 @@ func TestEncodeVerifyReplaceReal(t *testing.T) {
 			gen := exec.Command("ffmpeg", "-y",
 				"-f", "lavfi", "-i", "testsrc=duration=1:size=128x96:rate=10",
 				"-f", "lavfi", "-i", "sine=frequency=1000:duration=1",
-				"-c:v", c.vcodec, "-c:a", c.acodec, "-shortest", src)
+				"-c:v", c.vcodec, "-crf", "2", "-q:v", "1", "-c:a", c.acodec, "-shortest", src)
 			if out, err := gen.CombinedOutput(); err != nil {
 				t.Skipf("could not generate fixture (%v): %s", err, out)
 			}

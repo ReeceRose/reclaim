@@ -21,10 +21,14 @@ function normalize(value: string): string {
 }
 
 export function TimeSelect({
+  id,
+  label,
   value,
   onChange,
   format,
 }: {
+  id?: string;
+  label?: string;
   value: string;
   onChange: (v: string) => void;
   format: ClockFormat;
@@ -34,7 +38,11 @@ export function TimeSelect({
 
   return (
     <Select value={current} onValueChange={onChange}>
-      <SelectTrigger className="w-32 rounded-xl text-sm tabular-nums">
+      <SelectTrigger
+        id={id}
+        aria-label={label}
+        className="w-32 rounded-xl text-sm tabular-nums"
+      >
         <SelectValue />
       </SelectTrigger>
       <SelectContent className="max-h-72">

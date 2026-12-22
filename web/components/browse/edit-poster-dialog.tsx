@@ -2,6 +2,7 @@
 
 import Image from "next/image";
 import { useState } from "react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -12,27 +13,33 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { api, type MetadataSearchResult, tmdbImageURL } from "@/lib/api";
+import { apiErrorMessage } from "@/lib/query-errors";
 import { cn } from "@/lib/utils";
 
 export function EditPosterDialog({
   open,
   onOpenChange,
-  showTitle,
+  metadataKey,
+  mediaType,
   currentPosterPath,
   currentBackdropPath,
   onSaved,
 }: {
   open: boolean;
   onOpenChange: (v: boolean) => void;
-  showTitle: string;
+  metadataKey: string;
+  mediaType: "tv" | "movie";
   currentPosterPath?: string | null;
   currentBackdropPath?: string | null;
   onSaved: () => void;
 }) {
-  const [query, setQuery] = useState(showTitle);
+  const [query, setQuery] = useState(() =>
+    metadataKey.replace(/\s*[([](?:19|20)\d{2}[)\]].*$/, ""),
+  );
   const [results, setResults] = useState<MetadataSearchResult[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
+  const [searched, setSearched] = useState(false);
   const [saving, setSaving] = useState(false);
   const [customURL, setCustomURL] = useState("");
   const [useCustom, setUseCustom] = useState(false);
@@ -41,9 +48,14 @@ export function EditPosterDialog({
     if (!query.trim()) return;
     setSearching(true);
     try {
-      const res = await api.searchMetadata(query, "tv");
+      const res = await api.searchMetadata(query.trim(), mediaType);
       setResults(res.results);
       setSelected(null);
+      setSearched(true);
+    } catch (err) {
+      toast.error("Poster search failed", {
+        description: apiErrorMessage(err),
+      });
     } finally {
       setSearching(false);
     }
@@ -59,13 +71,17 @@ export function EditPosterDialog({
     setSaving(true);
     try {
       await api.overrideMetadata(
-        showTitle,
-        "tv",
+        metadataKey,
+        mediaType,
         posterURL,
         currentBackdropPath ?? null,
       );
       onSaved();
       onOpenChange(false);
+    } catch (err) {
+      toast.error("Could not save the poster", {
+        description: apiErrorMessage(err),
+      });
     } finally {
       setSaving(false);
     }
@@ -102,6 +118,7 @@ export function EditPosterDialog({
                 if (e.key === "Enter") void handleSearch();
               }}
               placeholder="Search TMDB…"
+              aria-label="Search TMDB"
               className="flex-1"
             />
             <Button
@@ -113,12 +130,18 @@ export function EditPosterDialog({
             </Button>
           </div>
 
+          {searched && results.length === 0 && !useCustom && (
+            <p className="text-sm text-muted-dim">No matches on TMDB.</p>
+          )}
+
           {results.length > 0 && !useCustom && (
             <div className="grid grid-cols-4 gap-2 max-h-72 overflow-y-auto">
               {results.map((r) => (
                 <button
                   type="button"
                   key={r.tmdb_id}
+                  disabled={!r.poster_url}
+                  aria-pressed={selected === r.poster_url}
                   onClick={() => setSelected(r.poster_url)}
                   className={cn(
                     "rounded-md overflow-hidden border-2 transition-colors cursor-pointer",
@@ -168,6 +191,7 @@ export function EditPosterDialog({
               value={customURL}
               onChange={(e) => setCustomURL(e.target.value)}
               placeholder="https://… (full poster image URL)"
+              aria-label="Poster image URL"
             />
           )}
         </div>

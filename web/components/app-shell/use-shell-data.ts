@@ -6,8 +6,9 @@ import { useUnreadCount } from "@/components/notification-panel";
 import { useReleases } from "@/components/release-notes";
 import { useClockFormat } from "@/hooks/use-clock-format";
 import { useNow } from "@/hooks/use-now";
+import { useIsScanning, useScanProgress } from "@/hooks/use-scan-state";
 import { useWS } from "@/hooks/use-ws";
-import { api, type ScanProgress } from "@/lib/api";
+import { api } from "@/lib/api";
 import { isEfficientCodec } from "@/lib/codec";
 import {
   formatInt,
@@ -15,6 +16,8 @@ import {
   queuePauseInfo,
   windowInfo,
 } from "@/lib/format";
+import { apiErrorMessage } from "@/lib/query-errors";
+import { queryKeys } from "@/lib/query-keys";
 
 export function useShellData({
   onOpenReleaseNotes,
@@ -25,22 +28,10 @@ export function useShellData({
   const now = useNow();
   const clockFormat = useClockFormat();
 
-  const { data: isScanning } = useQuery<boolean>({
-    queryKey: ["scanning"],
-    queryFn: () => false,
-    initialData: false,
-    staleTime: Infinity,
-    gcTime: Infinity,
-  });
-  const { data: scanProgress } = useQuery<ScanProgress | null>({
-    queryKey: ["scan_progress"],
-    queryFn: () => null,
-    initialData: null,
-    staleTime: Infinity,
-    gcTime: Infinity,
-  });
+  const isScanning = useIsScanning();
+  const scanProgress = useScanProgress();
   const { data: wsConnected } = useQuery<boolean>({
-    queryKey: ["ws_connected"],
+    queryKey: queryKeys.wsConnected,
     queryFn: () => true,
     initialData: true,
     staleTime: Infinity,
@@ -52,28 +43,28 @@ export function useShellData({
   const qc = useQueryClient();
 
   const { data: session } = useQuery({
-    queryKey: ["session"],
+    queryKey: queryKeys.session,
     queryFn: api.session,
     retry: false,
   });
   const { data: settings } = useQuery({
-    queryKey: ["settings"],
+    queryKey: queryKeys.settings,
     queryFn: api.settings,
     // The window state is decided server-side, so re-ask periodically rather
     // than letting the badge sit on a transition the browser can't see.
     refetchInterval: 60_000,
   });
   const { data: stats } = useQuery({
-    queryKey: ["stats"],
+    queryKey: queryKeys.stats,
     queryFn: api.stats,
     staleTime: 30_000,
   });
   const { data: runningJobs } = useQuery({
-    queryKey: ["jobs", "running-count"],
+    queryKey: queryKeys.jobsRunningCount,
     queryFn: () => api.jobs({ status: "running", limit: 1 }),
   });
   const { data: queuedJobs } = useQuery({
-    queryKey: ["jobs", "queued-count"],
+    queryKey: queryKeys.jobsQueuedCount,
     queryFn: () => api.jobs({ status: "queued", limit: 1 }),
   });
   const { data: releases } = useReleases();
@@ -94,7 +85,7 @@ export function useShellData({
   }, [hasNewRelease, releases?.current_version, onOpenReleaseNotes]);
 
   const { data: eventsData } = useQuery({
-    queryKey: ["events"],
+    queryKey: queryKeys.events,
     queryFn: () => api.events({ limit: 50 }),
     staleTime: 30_000,
   });
@@ -158,16 +149,16 @@ export function useShellData({
   async function handleLogout() {
     try {
       await api.logout();
-      qc.removeQueries({ queryKey: ["session"] });
+      qc.removeQueries({ queryKey: queryKeys.session });
       router.replace("/login");
-    } catch {
-      toast.error("Logout failed");
+    } catch (err) {
+      toast.error("Logout failed", { description: apiErrorMessage(err) });
     }
   }
 
   return {
     pathname,
-    isScanning: isScanning ?? false,
+    isScanning,
     wsConnected: wsConnected ?? true,
     scanProgressDetail,
     unreadCount,

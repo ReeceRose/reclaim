@@ -91,12 +91,14 @@ When unauthenticated: `authenticated: false`, `username: null`. `version` is
 
 ### `PUT /api/settings/credentials`
 Changes username/password on an already-configured instance (re-bcrypts; never
-returns the hash). Takes effect on the next login, no restart. **Requires a session.**
+returns the hash). No restart. Rotates the session secret, so every other session is
+signed out; the caller gets a fresh cookie. **Requires a session.**
 
 **Body**
 ```json
 { "username": "admin", "password": "new-password-8+" }
 ```
+Passwords are 8 characters to 72 bytes (bcrypt's limit), here and in `POST /api/setup`.
 - `200` → `{ "username": "admin" }`
 - `400` → validation error / setup not complete
 
@@ -111,7 +113,7 @@ as `null`.
 
 `id, path, library_type, size_bytes, mtime, video_codec, video_codec_profile,
 width, height, duration_seconds, bitrate_kbps, audio_codec, audio_channels,
-container_format, is_efficient_codec, predicted_savings_bytes, oversize_ratio,
+container_format, is_efficient_codec, link_count, metadata_key, predicted_savings_bytes, oversize_ratio,
 is_oversized, last_probed_at, probe_error, status, candidate_state, poster_path,
 backdrop_path`
 
@@ -119,7 +121,9 @@ backdrop_path`
 |---|---|
 | `status` | `active` or `missing` (soft-deleted when the path disappears) |
 | `is_efficient_codec` | `true` when the file is already HEVC, AV1, or VVC. Such files are never re-encode candidates, whatever the profile's target codec: moving between efficient codecs costs a generation of quality for little or negative size change |
-| `candidate_state` | Why a file can or can't be queued: `candidate`, `already_efficient`, `probe_failed`, `unknown_codec`, `queued`, `completed`, `missing` |
+| `candidate_state` | Why a file can or can't be queued: `candidate`, `already_efficient`, `probe_failed`, `unknown_codec`, `queued`, `completed`, `no_savings` (already encoded, and the result was no smaller), `missing` |
+| `link_count` | Hard links to the file's inode. Above 1, re-encoding frees no space until the other links are deleted |
+| `metadata_key` | Key for the `/api/metadata` endpoints: the series title or movie folder. `""` when the path yields none |
 | `oversize_ratio` | How many times larger the file's bitrate is than a well-encoded file of the same codec and resolution — `actual_bitrate / expected_bitrate`. Codec-aware (efficient codecs get a tighter ceiling), so it flags bloat in any codec, HEVC included. `0` when not computable (missing duration/size or unknown resolution) |
 | `is_oversized` | `true` when `oversize_ratio` meets or exceeds the live `oversize_threshold` setting |
 | `poster_path`, `backdrop_path` | TMDB image paths (e.g. `/abc123.jpg`); prefix with `https://image.tmdb.org/t/p/<size>`. Populated on grouped TV/movie views and `GET /api/files/:id` when TMDB is configured. Movie list pages also attach posters when configured. |
@@ -280,7 +284,7 @@ merged — see the `replacements` block below.
     ],
     "top": [ { "...": "same shape as recent, biggest reclaim first" } ]
   },
-  "job_outcomes": { "completed": 47, "failed": 2, "cancelled": 1 },
+  "job_outcomes": { "completed": 47, "failed": 2, "skipped": 3, "cancelled": 1 },
   "days": 90
 }
 ```
@@ -394,7 +398,7 @@ eligibility.
 | `height` | resolution bucket filter (same values as `/api/candidates`) |
 | `search` | path substring filter |
 | `status` | `active` or `missing` |
-| `candidate_state` | `candidate`, `already_efficient`, `probe_failed`, `unknown_codec`, `queued`, `completed`, `missing`. The pre-AV1 name `already_hevc` is still accepted as an alias for `already_efficient` |
+| `candidate_state` | `candidate`, `already_efficient`, `probe_failed`, `unknown_codec`, `queued`, `completed`, `no_savings`, `missing`. The pre-AV1 name `already_hevc` is still accepted as an alias for `already_efficient` |
 | `oversized` | `true` → only files flagged oversized (`oversize_ratio ≥` the live `oversize_threshold`), any codec including HEVC and AV1 |
 | `limit` | page size (default 50, max 200) |
 | `offset` | page offset |
@@ -415,7 +419,9 @@ paginated `/api/files` endpoint.
 
 **Query params:** same filters as `/api/files` (`library_type`, `video_codec`,
 `height`, `search`, `status`, `candidate_state`), plus `progress` (see below),
-`limit` (default 50, max 200) and `offset`. Returns an empty `series` list when
+`series` (exact series title), `sort` (`title_asc` default, `size_desc`,
+`savings_desc`, `episodes_desc`), `limit` (default 50, max 200) and `offset`.
+Returns an empty `series` list when
 `library_type=movies` (movies use the flat `/api/files` endpoint).
 
 `progress` narrows the list by how far through re-encoding each **series** is,
@@ -561,7 +567,8 @@ Same body and validation as create.
 - `200` → updated profile · `404` → not found · `400` → validation error
 
 ### `DELETE /api/profiles/:id`
-`204 No Content`.
+Archives the profile: it leaves the list and can no longer be queued on, while
+jobs that used it keep their history. `204 No Content`.
 
 ### `GET /api/encoders`
 Every target codec a profile can encode to, whether this host can run it, and
@@ -588,13 +595,15 @@ its CRF/preset vocabulary. Availability is detected once at boot from
 
 ## Jobs
 
-Job lifecycle: `queued → running → verifying → completed | failed | cancelled`.
+Job lifecycle: `queued → running → verifying → completed | failed | skipped | cancelled`.
+`skipped` means the encode was no smaller than the source, so the original was
+kept. An encode interrupted by a clean shutdown goes back to `queued`.
 
 A job object:
 ```
 id, media_file_id, profile_id, status, queued_at, started_at, completed_at,
 original_size_bytes, output_size_bytes, progress_percent, output_path,
-error_message, verification_result, source_path, queue_position, forced,
+error_message, error_summary, verification_result, source_path, queue_position, forced,
 encode_codec, encode_preset, encode_crf, encode_extra_args,
 estimated_duration_seconds, encode_duration_seconds,
 estimate_source, estimate_sample_count, predicted_savings_bytes
@@ -610,6 +619,7 @@ estimate_source, estimate_sample_count, predicted_savings_bytes
 | `estimate_source` | Where `estimated_duration_seconds` came from: `seed`, `learned_profile`, `learned_preset_crf`, `learned_preset`, or `learned_global` (every completed encode to the same codec). Every tier is scoped to the job's `encode_codec` — x265 timings never estimate an SVT-AV1 job. Only set for `queued`/`running` jobs |
 | `estimate_sample_count` | Number of completed jobs in the bucket that produced the estimate. Omitted for `seed` |
 | `error_message` | For an encode failure, ffmpeg's last few error lines followed by how it exited, e.g. `(exit status 234)` or `(killed by SIGKILL, likely out of memory)` — a process killed mid-encode writes no error of its own |
+| `error_summary` | A plain-language reason derived from `error_message` and `verification_result`. Omitted when nothing clearer than the raw error is known |
 | `verification_result` | JSON: the `duration_match`/`playable`/`stream_count_match`/`resolution_match`/`codec_match`/`passed` checks, plus what they compared — `expected_codec`/`output_codec`, `source_streams`/`output_streams` (`"1v 2a 3s"`), `source_resolution`/`output_resolution` |
 | `predicted_savings_bytes` | Queue-time prediction of bytes reclaimed, snapshotted so history can compare it against the actual outcome even after the source file has since been re-encoded. Priced against the queuing profile's codec, which may differ from `savings_target_codec`. `null` for jobs queued before this snapshot was introduced |
 
@@ -624,7 +634,12 @@ of the resolved profile's `codec`, `preset`, `crf`, and `extra_args` on the job 
 ```json
 { "file_ids": [5, 6, 7], "profile_id": 1 }
 ```
-`profile_id` is optional; the default profile is used when omitted.
+`profile_id` is optional; the default profile is used when omitted. Instead of
+`file_ids`, `filter` queues every candidate matching `library_type`,
+`video_codec`, `height`, `search`, `series` (exact title), and `season`:
+```json
+{ "filter": { "series": "Breaking Bad", "season": 2 }, "profile_id": 1 }
+```
 
 **Response (`200`)**
 ```json
@@ -636,7 +651,7 @@ of the resolved profile's `codec`, `preset`, `crf`, and `extra_args` on the job 
 ```
 Skip reasons: `file not found`, `file is not active`, `file is already in an
 efficient codec`, `file already has an active or completed job`.
-- `400` → empty `file_ids`, unknown `profile_id`, no default profile when
+- `400` → neither or both of `file_ids`/`filter`, unknown `profile_id`, no default profile when
   omitted, or a profile whose encoder this host's ffmpeg was not built with.
 
 ### `GET /api/jobs`
@@ -648,6 +663,7 @@ One page of jobs, optionally filtered by status and path.
 - `video_codec` — optional, exact match on the source codec. A completed job's media row already carries the target codec, so its source is read from the savings ledger; history backfilled before the ledger recorded a source codec matches no codec.
 - `encode_codec` — optional, the target codec snapshotted on the job (`hevc`|`av1`).
 - `profile_id` — optional, the queuing profile.
+- `media_file_id` — optional, only jobs for one file.
 - `forced=true` — optional, only jobs marked with Run now.
 - `order` — `queue` (default): queue order, matching `queue_position` and the order the worker claims jobs in. New jobs join the back; `POST /api/jobs/reorder` moves them. `recent`: newest-completed-first (falls back to `queued_at` for jobs never started) — use for history views.
 - `limit` (default 50, max 200), `offset`.
@@ -685,6 +701,7 @@ One page of jobs, optionally filtered by status and path.
     "completed_count": 31,
     "failed_count": 2,
     "cancelled_count": 0,
+    "skipped_count": 0,
     "original_size_bytes": 1240000000000,
     "output_size_bytes": 480000000000,
     "bytes_saved": 760000000000,
@@ -737,7 +754,7 @@ includes (or omits) `queued`, and omitted when the queue is empty:
   overstate what is left to reclaim.
 
 The `history` block is returned only when the request's `status` includes (or
-omits) `completed` or `failed`, and aggregates non-dismissed jobs matching the
+omits) `completed`, `failed`, or `skipped`, and aggregates non-dismissed jobs matching the
 status and filters. Alongside it, `history_source_codecs` lists the distinct
 source codecs (as `video_codec` resolves them) across every finished job in the
 requested `status`, ignoring the other filters, so a client can offer a codec
@@ -818,7 +835,7 @@ gone or already queued, the profile's encoder unavailable — is left in history
 and listed in `skipped`.
 
 With `filter`, the selection is every failed job the history tab lists for it;
-`status` (`completed`|`failed`|empty) narrows it the same way, so
+`status` (`completed`|`failed`|`skipped`|empty) narrows it the same way, so
 `"status": "completed"` selects nothing.
 
 **Body** — `{ "job_ids": [10, 12] }` or `{ "filter": { "library_type": "tv" }, "status": "failed" }`
@@ -826,7 +843,7 @@ With `filter`, the selection is every failed job the history tab lists for it;
 - `400` → neither or both of `job_ids`/`filter`, unknown `status`
 
 ### `POST /api/jobs/dismiss`
-Hides the selected `completed`/`failed` jobs from history, as
+Hides the selected `completed`/`failed`/`skipped` jobs from history, as
 `DELETE /api/jobs/:id` does one. Same selection body as `POST /api/jobs/retry`;
 ids that are not finished are skipped.
 - `200` → `{ "dismissed": 153 }`
@@ -845,7 +862,7 @@ encode window.
 - `404` → not found · `409` → job is not in the `queued` state
 
 ### `DELETE /api/jobs/:id`
-Removes a `completed`/`failed`/`cancelled` job from the history list. The row
+Removes a `completed`/`failed`/`skipped`/`cancelled` job from the history list. The row
 isn't actually deleted — it's hidden from `GET /api/jobs` but still counts
 toward learned compression ratios, encode-time learning, and prevents the file
 from being re-queued as a duplicate. Queued/running/verifying jobs must be
@@ -879,7 +896,7 @@ Persistent audit log (also pushed live over WebSocket as `event_created`).
 Newest first. Keyset-paginated via `after_id`.
 
 **Query params:** `limit` (default 50, max 200), `after_id`, `severity` (`info`/`warn`/`error`),
-`type` (e.g. `job_completed`, `job_failed`, `job_cancelled`, `scan_completed`, `orphan_restored`,
+`type` (e.g. `job_completed`, `job_failed`, `job_skipped`, `job_cancelled`, `scan_completed`, `orphan_restored`,
 `missing_pruned`, `file_superseded`, `file_replaced`, `candidates_added`).
 
 A `candidates_added` event covers **one title** — a single TV series (across however many of its
@@ -941,7 +958,8 @@ its env var on every later boot.
   "notify_enabled": true,
   "notify_delay_seconds": 900,
   "notify_webhook_url": "",
-  "notify_webhook_format": "json"
+  "notify_webhook_format": "json",
+  "notify_job_failed": false
 }
 ```
 
@@ -970,7 +988,7 @@ size difference to the savings ledger. `"0"` disables replacement matching (defa
 can no longer be matched, however long this window is.
 `missing_files` summarizes the rows currently soft-deleted — `oldest_since` is a Unix timestamp,
 and both it and `size_bytes` are `0` when `count` is `0`.
-The `notify_*` fields configure new-candidate notifications — see § Notifications.
+The `notify_*` fields configure notifications — see § Notifications.
 
 ### `PUT /api/settings`
 Any subset of the mutable fields. Validated as a set before applying.
@@ -981,7 +999,7 @@ Any subset of the mutable fields. Validated as a set before applying.
   "missing_retention": "720h", "replace_lookback": "720h",
   "notify_enabled": true, "notify_delay_seconds": 900,
   "notify_webhook_url": "https://discord.com/api/webhooks/…",
-  "notify_webhook_format": "discord" }
+  "notify_webhook_format": "discord", "notify_job_failed": true }
 ```
 - `200` → the full settings object (same shape as GET)
 - `400` → invalid value (e.g. `encode_window_start: "99:99"`, non-positive interval/concurrency, `oversize_threshold ≤ 1`, unparseable/negative `missing_retention` or `replace_lookback`, a `timezone` that is not a loadable IANA name, a `clock_format` other than `"12h"`/`"24h"`, a `notify_webhook_url` that is not absolute http(s), a `notify_webhook_format` outside the four known values, a `notify_delay_seconds` outside `0…86400`)
@@ -1032,6 +1050,10 @@ every later scan does, including the startup scan after a restart.
 Each batch writes a `candidates_added` event (pushed live as `event_created`) and, when
 `notify_webhook_url` is set, POSTs to that URL. Delivery failures are logged only — use the
 test endpoint below to verify a receiver.
+
+**Failed encodes** — with `notify_job_failed` on and a webhook set, each failed job is also POSTed
+in the same format (`"event": "job_failed"` in the `json` shape), whether or not `notify_enabled` is
+on. The `job_failed` event is written either way.
 
 **`notify_webhook_format`** picks the body shape:
 
@@ -1126,7 +1148,7 @@ With `key` + `media_type`, force-refreshes a single entry immediately.
 { "key": "Breaking Bad", "media_type": "tv" }
 ```
 - `200` → `{ "status": "ok" }` (single key) or `{ "status": "queued" }` (full run)
-- `503` → metadata fetcher unavailable (key not configured)
+- `503` → `TMDB_API_KEY` is not set
 
 ---
 
@@ -1198,6 +1220,7 @@ Every message is a typed envelope:
 | `job_progress` | `{ "job_id", "percent" }` | ffmpeg progress (throttled ~1/s to DB) |
 | `job_completed` | `{ "job_id", "output_size_bytes", ... }` | encode + verify + swap succeeded |
 | `job_failed` | `{ "job_id", "error" }` | encode or verification failed |
+| `job_skipped` | `{ "job_id", "media_file_id", "message" }` | the encode was no smaller; the original was kept |
 | `job_cancelled` | `{ "job_id" }` | a job is cancelled |
 | `queue_pause_changed` | `{ "queue_paused", "queue_resume_at" }` | the queue is paused, set to skip a window, or resumed |
 | `event_created` | event object (same shape as `/api/events` items) | audit log entry written |
@@ -1235,5 +1258,4 @@ curl -s -b $JAR -X POST $BASE/api/jobs \
 curl -s -b $JAR "$BASE/api/jobs?status=queued" | jq '.items[0].estimated_duration_seconds, .queue_total_estimated_seconds'
 ```
 
-With `DISABLE_AUTH=true` (the `make dev` default) you can drop the `-c/-b $JAR`
-flags entirely.
+With `DISABLE_AUTH=true` you can drop the `-c/-b $JAR` flags entirely.

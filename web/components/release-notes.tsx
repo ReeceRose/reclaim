@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api, type ReleaseNote } from "@/lib/api";
+import { queryKeys } from "@/lib/query-keys";
 
 /**
  * The changelog is compiled into the binary, so it only changes on restart.
@@ -22,7 +23,7 @@ import { api, type ReleaseNote } from "@/lib/api";
  */
 export function useReleases() {
   return useQuery({
-    queryKey: ["releases"],
+    queryKey: queryKeys.releases,
     queryFn: api.releases,
     staleTime: Number.POSITIVE_INFINITY,
     retry: false,
@@ -110,7 +111,7 @@ export function ReleaseNotesPanel({
 
   const ack = useMutation({
     mutationFn: () => api.markReleaseSeen(),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["releases"] }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.releases }),
   });
 
   // Reading the notes is the acknowledgement — there is no separate dismiss.

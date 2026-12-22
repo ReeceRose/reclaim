@@ -15,10 +15,11 @@ Never run e2e/browser automation yourself (Playwright, chromium-cli, or similar)
 ### Go backend
 
 ```bash
-make dev          # run locally against .dev/ dirs (sets all env vars, DISABLE_AUTH=true)
+make dev          # run locally against .dev/ dirs (sets the required env vars; login stays on)
 make build        # compile to bin/reclaim
 make test         # go test ./...
 make test-race    # race detector on scanner/worker/jobs (CI gate)
+make test-web     # vitest for web/lib
 make lint         # go vet + web/landing lint + type-check
 make clean        # remove bin/ and .dev/
 
@@ -41,6 +42,7 @@ pnpm run dev      # Next.js dev server on :3000, proxies /api/* to :8080
 pnpm run build    # static export to web/out/ (used by embed.go)
 pnpm run lint
 pnpm run type-check
+pnpm run test     # vitest, pure functions in web/lib (also: make test-web)
 ```
 
 Or from the repo root: `make lint` runs both web/ and landing/ lint + type-check alongside `go vet`.
@@ -163,7 +165,23 @@ The worker encodes to a `.reclaim-tmp.<ext>` temp file, verifies it with ffprobe
 
 A source whose container cannot carry the target codec is remuxed: `media.OutputContainer` holds the per-target list of containers kept as-is (ffmpeg's AVI muxer writes HEVC with no fourcc so it probes back as `rawvideo`; WMV/MPEG-PS refuse it; MOV refuses AV1), forcing `-f mp4` for `.m4v`, which ffmpeg otherwise reads as a raw MPEG-4 stream. Anything else encodes to `<orig>.reclaim-tmp.mkv` and lands at `<stem>.mkv`. That swap needs no backup — the original is never overwritten — so it is rename temp → new path, then delete the original; `CommitEncodeSwap`'s `newPath` moves the row and sets `container_format`. `tryCompletePostSwap` probes the new path, so a crash between the rename and the delete is finished on boot. A job whose new path is already taken on disk or in `media_files` fails before encoding.
 
+An encode that is no smaller than its source is discarded: the job ends `skipped`
+(`Store.SkipJob`, event and WS message `job_skipped`), writes no ledger row, and the
+file's candidate state becomes `no_savings`, so it is not offered again until the user
+queues it by hand. The swap is also refused if the source changed during the encode.
+A clean shutdown mid-encode requeues the job (`Jobs.Requeue`) instead of failing it.
+HEVC in MP4/M4V/MOV is tagged `hvc1`, which Apple players require.
+`jobs.ExplainFailure` turns a stored error plus verification JSON into the plain
+`error_summary` on job DTOs.
+
+`media_files.link_count` (migration `00025`) records hard links, so the queue dialog can
+warn that re-encoding a linked file frees nothing until its other copies go.
+
 ### Missing-file lifecycle
+
+A library root that is empty or a directory that cannot be read never marks the files
+under it missing: that is what an unmounted share looks like.
+
 
 A file that vanishes from disk is soft-deleted: `status='missing'`, `missing_since` stamped (migration `00012`), and its `library_stats` contribution removed. The stamp is set with `COALESCE` so repeat marks don't restart the clock, and cleared when the file returns (re-probe, rename match, or post-encode swap).
 
@@ -283,6 +301,9 @@ returns the receiver's own message. The `notify_*` settings live in the `setting
 (migration `00014`), not `config.Live`: there is no env var behind a webhook URL typed into the
 UI, so it has to survive restarts.
 
+`notify_job_failed` (off by default) also POSTs each failed encode to the webhook through
+`Notifier.JobFailed`, independently of `notify_enabled`; it never blocks the worker.
+
 ### Release notes
 
 `CHANGELOG.md` at the repo root is the release source of truth. `scripts/release.sh`
@@ -309,7 +330,7 @@ and is offered the notes on its first boot on a release-notes-capable build.
 
 ### Authentication
 
-HMAC-signed session cookie (`reclaim_session`). First-run setup creates credentials in the DB. `DISABLE_AUTH=true` bypasses the middleware entirely. `RESET_AUTH=true` clears credentials on boot.
+HMAC-signed session cookie (`reclaim_session`). First-run setup creates credentials in the DB. `DISABLE_AUTH=true` bypasses the middleware entirely. `RESET_AUTH=true` clears credentials on boot. Changing or resetting credentials rotates the signing secret, which signs out every other session. Login attempts are limited per client address; `clientIP` trusts only the last `X-Forwarded-For` entry, and only from a private or loopback peer.
 
 ### Frontend
 
@@ -318,7 +339,13 @@ HMAC-signed session cookie (`reclaim_session`). First-run setup creates credenti
 Key frontend pieces:
 - `web/lib/api.ts` — typed API client; all types mirror Go DTOs in `internal/api/dto.go`
 - `web/hooks/use-ws.ts` — WebSocket hook for live job progress
-- `web/components/app-shell.tsx` — root shell with auth gate
+- `web/lib/query-keys.ts` — every React Query key, plus `invalidateMedia`/`invalidateJobs`/`invalidateProfiles`; use these rather than literal keys
+- `web/hooks/use-search-query.ts` — debounced search box synced to the URL (`q`)
+- `web/hooks/use-queue-files.ts` — the one queue mutation, used by every "Queue" button
+- `web/components/app-shell/` — root shell; below `sm` it is a header plus four tabs and a More sheet
+- `web/components/media/media-flat-list.tsx` — the virtualised table shared by Candidates and Library
+
+Pages stay thin: their parts live in `web/components/{queue,insights,browse}/`.
 
 `web/components/ui/tooltip-layer.tsx` is the app's tooltip: one instance
 mounted in `AppShell`, driven by delegated `pointerover`/`focusin` on
@@ -348,7 +375,7 @@ The frontend uses the **Next.js App Router** (`web/app/`). **Important:** `web/A
 
 ### WebSocket events
 
-The hub broadcasts: `job_started`, `job_progress` (with `percent`), `job_completed`, `job_failed`, `job_cancelled`, `jobs_queued`, `jobs_reordered`, `queue_pause_changed`, `event_created`. The scanner broadcasts `scan_started`, `scan_completed`, and `scan_failed` during scans, and `event_created` for its `file_superseded` / `file_replaced` reconciliations. The notifier broadcasts `event_created` for its `candidates_added` batches.
+The hub broadcasts: `job_started`, `job_progress` (with `percent`), `job_completed`, `job_failed`, `job_skipped`, `job_cancelled`, `jobs_queued`, `jobs_reordered`, `queue_pause_changed`, `event_created`. The scanner broadcasts `scan_started`, `scan_completed`, and `scan_failed` during scans, and `event_created` for its `file_superseded` / `file_replaced` reconciliations. The notifier broadcasts `event_created` for its `candidates_added` batches.
 
 ### Queue page
 
@@ -378,7 +405,7 @@ what the list shows. It narrows the page and `total_count` only — positions an
 the `queue_*` totals stay queue-wide — and a filtered request gets its own
 `filtered_queue` totals. The queued tab keeps it in the URL (`q`, `library`,
 `codec`, `profile`, `forced`). The history tab shares `q`, `library`, `codec`,
-and `profile`, and adds `status` (`completed`|`failed`) and `target`
+and `profile`, and adds `status` (`completed`|`failed`|`skipped`) and `target`
 (`encode_codec`). A finished job's media row already carries the target codec,
 so the source-codec filter resolves a completed job's source from its
 `savings_ledger` row (`jobSourceCodecSQL`), and the history tab's codec options

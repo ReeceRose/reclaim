@@ -18,6 +18,9 @@ export const QUEUE_QUERY_PARAMS = {
 export const HISTORY_STATUS = {
   COMPLETED: "completed",
   FAILED: "failed",
+  SKIPPED: "skipped",
 } as const;
+
+export const ALL_HISTORY = Object.values(HISTORY_STATUS).join(",");
 
 export const QUEUE_PAGE_SIZE = 25;

@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect } from "react";
 import { LogoMark } from "@/components/logo";
 import { api } from "@/lib/api";
+import { queryKeys } from "@/lib/query-keys";
 
 export default function AuthLayout({
   children,
@@ -15,7 +16,7 @@ export default function AuthLayout({
   const pathname = usePathname();
 
   const { data: session } = useQuery({
-    queryKey: ["session"],
+    queryKey: queryKeys.session,
     queryFn: api.session,
     retry: false,
   });

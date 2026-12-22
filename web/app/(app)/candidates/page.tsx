@@ -1,11 +1,6 @@
 "use client";
 
-import {
-  useInfiniteQuery,
-  useMutation,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import {
   Suspense,
   useCallback,
@@ -15,9 +10,7 @@ import {
   useState,
   useTransition,
 } from "react";
-import { toast } from "sonner";
 import { CandidatesFilterBar } from "@/components/candidates/candidates-filter-bar";
-import { CandidatesFlatList } from "@/components/candidates/candidates-flat-list";
 import { CandidatesPageSkeleton } from "@/components/candidates/candidates-page-skeleton";
 import {
   CANDIDATE_COLUMNS,
@@ -26,21 +19,29 @@ import {
 import {
   CANDIDATE_SORT_OPTIONS,
   CANDIDATES_PAGE_SIZE,
+  candidateSortArrow,
+  candidateSortColumn,
+  toggleCandidateSort,
 } from "@/components/candidates/constants";
+import { MediaFlatList } from "@/components/media/media-flat-list";
 import { QueueConfirmDialog } from "@/components/media/queue-confirm-dialog";
 import { QueueSelectionBar } from "@/components/media/selection-bar";
 import { ColumnOptions } from "@/components/table/column-options";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/ui/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useIdSelection } from "@/hooks/use-id-selection";
-import {
-  parseQueryEnum,
-  useQueryParam,
-  useQueryParams,
-} from "@/hooks/use-query-params";
+import { parseQueryEnum, useQueryParam } from "@/hooks/use-query-params";
+import { useQueueFiles } from "@/hooks/use-queue-files";
+import { useSearchQuery } from "@/hooks/use-search-query";
 import { useTableColumns } from "@/hooks/use-table-columns";
-import { api, type CandidateFilters, type MediaFile } from "@/lib/api";
+import {
+  api,
+  type CandidateFilters,
+  type CandidateSelectionFilter,
+  type MediaFile,
+} from "@/lib/api";
 import { targetCodecLabel } from "@/lib/codec";
 import {
   codecFilterOptions,
@@ -48,14 +49,16 @@ import {
   resolutionFilterOptions,
 } from "@/lib/filter-options";
 import { formatInt } from "@/lib/format";
+import { queryKeys } from "@/lib/query-keys";
 import { cn } from "@/lib/utils";
 
 function CandidatesPage() {
-  const qc = useQueryClient();
   const [isPending, startTransition] = useTransition();
-  const { get, set: setQuery } = useQueryParams();
-  const [search, setSearch] = useState(() => get("q") ?? "");
-  const [debouncedSearch, setDebouncedSearch] = useState(() => get("q") ?? "");
+  const {
+    input: search,
+    setInput: setSearch,
+    committed: committedSearch,
+  } = useSearchQuery();
   const [sortRaw, setSortRaw] = useQueryParam("sort", "savings_desc");
   const sort = parseQueryEnum(
     sortRaw,
@@ -73,11 +76,10 @@ function CandidatesPage() {
   } = useIdSelection();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const fileMapRef = useRef<Map<number, MediaFile>>(new Map());
-  const parentRef = useRef<HTMLDivElement>(null);
   const table = useTableColumns(CANDIDATES_TABLE_ID, CANDIDATE_COLUMNS);
 
   const { data: stats } = useQuery({
-    queryKey: ["stats"],
+    queryKey: queryKeys.stats,
     queryFn: api.stats,
     staleTime: 30_000,
   });
@@ -107,47 +109,39 @@ function CandidatesPage() {
   const effectiveLibrary =
     library && libraryOptions.some((o) => o.value === library) ? library : "";
 
-  const qFromUrl = get("q") ?? "";
-  useEffect(() => {
-    // Sync local search input when the URL changes (back/forward navigation)
-    setSearch(qFromUrl);
-    setDebouncedSearch(qFromUrl);
-  }, [qFromUrl]);
-
-  useEffect(() => {
-    const t = setTimeout(() => {
-      startTransition(() => {
-        setDebouncedSearch(search);
-        setQuery({ q: search || null });
-      });
-    }, 300);
-    return () => clearTimeout(t);
-  }, [search, setQuery]);
-
-  const filters: CandidateFilters = {
-    sort,
+  const matchFilter: CandidateSelectionFilter = {
     video_codec: effectiveCodec || undefined,
     height: effectiveResolution || undefined,
     library_type: effectiveLibrary || undefined,
-    search: debouncedSearch || undefined,
+    search: committedSearch || undefined,
   };
+  const filters: CandidateFilters = { ...matchFilter, sort };
+  const matchKey = JSON.stringify(matchFilter);
+  const [selectedMatch, setSelectedMatch] = useState<string | null>(null);
+  const allMatching = selectedMatch === matchKey;
 
   const {
     data,
     fetchNextPage,
     hasNextPage,
     isFetchingNextPage,
+    isPlaceholderData,
     isError,
     error,
     refetch,
   } = useInfiniteQuery({
-    queryKey: ["candidates", filters],
+    queryKey: queryKeys.candidateList(filters),
     queryFn: ({
       pageParam,
+      signal,
     }: {
       pageParam: Record<string, number | undefined>;
+      signal: AbortSignal;
     }) =>
-      api.candidates({ ...filters, limit: CANDIDATES_PAGE_SIZE, ...pageParam }),
+      api.candidates(
+        { ...filters, limit: CANDIDATES_PAGE_SIZE, ...pageParam },
+        { signal },
+      ),
     initialPageParam: {} as Record<string, number | undefined>,
     getNextPageParam: (lastPage, allPages) => {
       if (lastPage.next_cursor) {
@@ -177,13 +171,17 @@ function CandidatesPage() {
   }, [allItems]);
 
   const { data: profilesData } = useQuery({
-    queryKey: ["profiles"],
+    queryKey: queryKeys.profiles,
     queryFn: api.profiles,
     staleTime: 60_000,
   });
   const profiles = profilesData?.items ?? [];
 
   function toggleAll() {
+    if (allMatching) {
+      clearSelection();
+      return;
+    }
     selectAllToggle(allItems.map((i) => i.id));
   }
 
@@ -201,26 +199,18 @@ function CandidatesPage() {
     0,
   );
 
-  const queueMutation = useMutation({
-    mutationFn: ({
-      ids,
-      profileId,
-    }: {
-      ids: number[];
-      profileId: number | null;
-    }) => api.createJobs(ids, profileId ?? undefined),
-    onSuccess: (result) => {
-      toast.success(`${result.queued.length} jobs queued`);
-      clearSel();
-      qc.invalidateQueries({ queryKey: ["jobs"] });
-      qc.invalidateQueries({ queryKey: ["candidates"] });
-    },
-    onError: () => toast.error("Failed to queue jobs"),
-  });
+  const clearSelection = useCallback(() => {
+    clearSel();
+    setSelectedMatch(null);
+  }, [clearSel]);
+  const queueMutation = useQueueFiles(clearSelection);
 
-  const allSelected =
+  const allLoadedSelected =
     allItems.length > 0 && allItems.every((i) => selectedIds.has(i.id));
   const totalCount = data?.pages[0]?.total_count;
+  const selectionCount = allMatching
+    ? (totalCount ?? selectedIds.size)
+    : selectedIds.size;
 
   const handleLoadMore = useCallback(() => {
     void fetchNextPage();
@@ -273,56 +263,93 @@ function CandidatesPage() {
         libraryOptions={libraryOptions}
         onLibraryChange={(v) => startTransition(() => setLibrary(v))}
         columnOptions={<ColumnOptions table={table} />}
-        isPending={isPending}
+        isPending={isPending || isPlaceholderData}
       />
 
       <div
         className={cn(
           "flex-1 overflow-hidden relative px-3 pt-3 pb-3 transition-opacity duration-150 sm:px-7",
-          isPending && "opacity-50",
+          (isPending || isPlaceholderData) && "opacity-50",
         )}
       >
-        <CandidatesFlatList
-          sort={sort}
-          onSortChange={(v) => startTransition(() => setSortRaw(v))}
+        <MediaFlatList
+          label="Re-encode candidates"
           table={table}
-          parentRef={parentRef}
-          allItems={allItems}
+          sortColumn={candidateSortColumn(sort)}
+          sortArrow={candidateSortArrow(sort)}
+          onSort={(column) =>
+            startTransition(() => setSortRaw(toggleCandidateSort(sort, column)))
+          }
+          items={allItems}
           orderedIds={orderedIds}
-          selectedIds={selectedIds}
-          onToggle={toggleId}
-          allSelected={allSelected}
+          totalCount={totalCount}
+          selectedIds={allMatching ? new Set(orderedIds) : selectedIds}
+          onToggle={(...args) => {
+            setSelectedMatch(null);
+            toggleId(...args);
+          }}
+          selectAll={
+            allMatching || allLoadedSelected
+              ? true
+              : selectedIds.size > 0
+                ? "indeterminate"
+                : false
+          }
           onToggleAll={toggleAll}
-          showError={isError && !data}
-          error={error}
+          error={isError && !data ? error : null}
+          errorTitle="Failed to load candidates"
           onRetry={() => void refetch()}
           isInitialLoading={data === undefined}
+          emptyTitle="No candidates match"
+          emptyDescription="Try adjusting your filters or trigger a scan to index new files."
           hasNextPage={hasNextPage}
           isFetchingNextPage={isFetchingNextPage}
           onLoadMore={handleLoadMore}
         />
       </div>
 
-      {selectedIds.size > 0 && (
+      {selectionCount > 0 && (
         <QueueSelectionBar
-          count={selectedIds.size}
-          totalSavings={totalSavings}
-          onClear={clearSel}
+          count={selectionCount}
+          totalSavings={allMatching ? undefined : totalSavings}
+          onClear={clearSelection}
           onQueue={() => setConfirmOpen(true)}
-        />
+        >
+          {allLoadedSelected &&
+            !allMatching &&
+            totalCount != null &&
+            totalCount > allItems.length && (
+              <Button
+                variant="link"
+                size="sm"
+                onClick={() => setSelectedMatch(matchKey)}
+                className="px-0 text-brand"
+              >
+                Select all {formatInt(totalCount)} matching
+              </Button>
+            )}
+        </QueueSelectionBar>
       )}
 
       <QueueConfirmDialog
         open={confirmOpen}
         onClose={() => setConfirmOpen(false)}
-        selectedFiles={selectedFiles}
+        selectedFiles={allMatching ? [] : selectedFiles}
+        count={selectionCount}
         profiles={profiles}
-        subtitle="Review the selection. Nothing runs until you confirm."
-        showSafetyNote
-        showMoreCount
-        onConfirm={async (profileId) => {
-          await queueMutation.mutateAsync({ ids: [...selectedIds], profileId });
-        }}
+        subtitle={
+          allMatching
+            ? "Every candidate matching the current filters is queued."
+            : "Review the selection. Nothing runs until you confirm."
+        }
+        onConfirm={(profileId) =>
+          queueMutation.mutateAsync({
+            selection: allMatching
+              ? { filter: matchFilter }
+              : { file_ids: [...selectedIds] },
+            profileId,
+          })
+        }
       />
     </div>
   );

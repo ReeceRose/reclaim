@@ -5,6 +5,7 @@ import { PauseIcon, PlayIcon, SkipForwardIcon } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { ApiError, api, type Settings } from "@/lib/api";
+import { queryKeys } from "@/lib/query-keys";
 
 export function QueuePauseControl({
   settings,
@@ -22,11 +23,11 @@ export function QueuePauseControl({
         ? api.resumeQueue()
         : api.pauseQueue(action === "skip"),
     onSuccess: (state, action) => {
-      qc.setQueryData<Settings>(["settings"], (prev) =>
+      qc.setQueryData<Settings>(queryKeys.settings, (prev) =>
         prev ? { ...prev, ...state } : prev,
       );
-      qc.invalidateQueries({ queryKey: ["settings"] });
-      qc.invalidateQueries({ queryKey: ["jobs"] });
+      qc.invalidateQueries({ queryKey: queryKeys.settings });
+      qc.invalidateQueries({ queryKey: queryKeys.jobs });
       toast.success(
         action === "resume"
           ? "Queue resumed"

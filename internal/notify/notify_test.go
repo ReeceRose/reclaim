@@ -641,3 +641,34 @@ func messagesOf(events []store.Event) string {
 	}
 	return b.String()
 }
+
+func TestJobFailedWebhookIsOptIn(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		st, err := store.Open(filepath.Join(t.TempDir(), "n.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { st.Close() })
+
+		var bodies []string
+		srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			bodies = append(bodies, string(b))
+		}))
+		t.Cleanup(srv.Close)
+
+		ctx := context.Background()
+		cfg := store.DefaultNotifySettings()
+		cfg.WebhookURL, cfg.JobFailed = srv.URL, on
+		if err := st.Settings.SetNotify(ctx, cfg); err != nil {
+			t.Fatal(err)
+		}
+		New(st).sendFailure(ctx, failure{path: "/tv/Show/S01E01.mkv", reason: "the disk is full"})
+		if want := map[bool]int{false: 0, true: 1}[on]; len(bodies) != want {
+			t.Fatalf("enabled=%v: %d webhook(s), want %d", on, len(bodies), want)
+		}
+		if on && (!strings.Contains(bodies[0], `"job_failed"`) || !strings.Contains(bodies[0], "S01E01.mkv")) {
+			t.Errorf("body = %s", bodies[0])
+		}
+	}
+}

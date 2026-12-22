@@ -59,20 +59,22 @@ type Notifier struct {
 	client *http.Client
 	now    func() time.Time
 
-	mu      sync.Mutex
-	pending map[int64]struct{}
-	first   time.Time // when the oldest pending addition arrived
-	last    time.Time // when the newest pending addition arrived
+	mu       sync.Mutex
+	failures chan failure
+	pending  map[int64]struct{}
+	first    time.Time // when the oldest pending addition arrived
+	last     time.Time // when the newest pending addition arrived
 }
 
 // New builds a Notifier. Call SetBroadcaster to wire the hub (built later in
 // main.go), then Run to start the batching loop.
 func New(st *store.Store) *Notifier {
 	return &Notifier{
-		store:   st,
-		client:  &http.Client{Timeout: webhookTimeout},
-		now:     time.Now,
-		pending: make(map[int64]struct{}),
+		store:    st,
+		client:   &http.Client{Timeout: webhookTimeout},
+		now:      time.Now,
+		pending:  make(map[int64]struct{}),
+		failures: make(chan failure, failureBacklog),
 	}
 }
 
@@ -112,6 +114,39 @@ func (n *Notifier) Discard(ids ...int64) {
 	}
 }
 
+// failureBacklog is how many failed jobs can wait for the webhook. Past it they
+// are dropped: the events feed still has every one.
+const failureBacklog = 50
+
+type failure struct {
+	path, reason string
+	at           int64
+}
+
+// JobFailed queues a webhook for a failed encode. It never blocks the worker.
+func (n *Notifier) JobFailed(path, reason string) {
+	select {
+	case n.failures <- failure{path: path, reason: reason, at: n.now().Unix()}:
+	default:
+		slog.Warn("notify: too many failed jobs waiting; webhook dropped", "path", path)
+	}
+}
+
+func (n *Notifier) sendFailure(ctx context.Context, f failure) {
+	cfg := n.store.Settings.Notify(ctx)
+	if !cfg.JobFailed || cfg.WebhookURL == "" {
+		return
+	}
+	body, contentType, title, err := buildFailureBody(cfg.WebhookFormat, f.path, f.reason, f.at)
+	if err == nil {
+		err = deliver(ctx, n.client, cfg, body, contentType, title, "warning")
+	}
+	if err != nil {
+		slog.Error("notify: send failed-job webhook", "path", f.path, "err", err)
+	}
+	_ = sleep(ctx, webhookSpacing)
+}
+
 // Pending reports how many additions are waiting to be announced.
 func (n *Notifier) Pending() int {
 	n.mu.Lock()
@@ -130,6 +165,8 @@ func (n *Notifier) Run(ctx context.Context) {
 			return
 		case <-ticker.C:
 			n.step(ctx)
+		case fail := <-n.failures:
+			n.sendFailure(ctx, fail)
 		}
 	}
 }

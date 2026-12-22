@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ApiError, api } from "@/lib/api";
+import { queryKeys } from "@/lib/query-keys";
 
 export default function SetupPage() {
   const qc = useQueryClient();
@@ -20,7 +21,7 @@ export default function SetupPage() {
     setLoading(true);
     try {
       await api.setup(username, password);
-      await qc.invalidateQueries({ queryKey: ["session"] });
+      await qc.invalidateQueries({ queryKey: queryKeys.session });
       router.replace("/");
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Setup failed");
@@ -42,10 +43,14 @@ export default function SetupPage() {
         First-run setup
       </span>
       <div className="mb-4">
-        <Label className="block text-xs font-semibold mb-1.5">
+        <Label
+          htmlFor="setup-create-a-username"
+          className="block text-xs font-semibold mb-1.5"
+        >
           Create a username
         </Label>
         <Input
+          id="setup-create-a-username"
           value={username}
           onChange={(e) => setUsername(e.target.value)}
           autoComplete="username"
@@ -53,10 +58,14 @@ export default function SetupPage() {
         />
       </div>
       <div className="mb-4">
-        <Label className="block text-xs font-semibold mb-1.5">
+        <Label
+          htmlFor="setup-create-a-password"
+          className="block text-xs font-semibold mb-1.5"
+        >
           Create a password
         </Label>
         <Input
+          id="setup-create-a-password"
           type="password"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
@@ -69,7 +78,7 @@ export default function SetupPage() {
         disabled={loading}
         className="w-full h-10 rounded-xl text-sm font-semibold text-on-brand"
         style={{
-          background: "linear-gradient(145deg, var(--brand), var(--brand-2))",
+          background: "var(--brand-gradient)",
           boxShadow: "0 4px 14px var(--brand-soft)",
         }}
       >

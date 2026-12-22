@@ -8,6 +8,7 @@ export const STATE_OPTIONS: { value: CandidateState; label: string }[] = [
   { value: "unknown_codec", label: "Unknown codec" },
   { value: "queued", label: "Queued" },
   { value: "completed", label: "Completed" },
+  { value: "no_savings", label: "No savings" },
   { value: "missing", label: "Missing" },
 ];
 
@@ -40,6 +41,8 @@ export function queueBlockReason(file: MediaFile): string {
       return "Already queued";
     case "completed":
       return "Already completed";
+    case "no_savings":
+      return "Already tried: the encode was no smaller";
     case "missing":
       return "Missing from disk";
     default:

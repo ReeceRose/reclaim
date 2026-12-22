@@ -117,8 +117,8 @@ type metadataRefreshRequest struct {
 }
 
 func (s *Server) handleMetadataRefresh(c *echo.Context) error {
-	if s.metaFetcher == nil {
-		return c.JSON(http.StatusServiceUnavailable, errorBody("metadata fetcher unavailable"))
+	if s.metaFetcher == nil || s.tmdbAPIKey() == "" {
+		return c.JSON(http.StatusServiceUnavailable, errorBody("TMDB_API_KEY is not set"))
 	}
 	var req metadataRefreshRequest
 	if err := c.Bind(&req); err != nil {

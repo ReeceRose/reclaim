@@ -1,7 +1,8 @@
 "use client";
 
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { type RefObject, useEffect } from "react";
+import { SearchIcon } from "lucide-react";
+import { useEffect, useRef } from "react";
 import { BROWSE_ROUTES } from "@/app/(app)/browse/browse";
 import {
   FLAT_ROW_CLASS,
@@ -13,121 +14,125 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { QueryErrorState } from "@/components/ui/query-error-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { IdToggleHandler } from "@/hooks/use-id-selection";
+import { useIsScanning } from "@/hooks/use-scan-state";
 import type { TableColumns } from "@/hooks/use-table-columns";
 import type { MediaFile } from "@/lib/api";
 import { columnCellClass } from "@/lib/table-columns";
 import { cn } from "@/lib/utils";
-import {
-  type CandidateSortColumn,
-  type CandidateSortKey,
-  candidateSortArrow,
-  candidateSortColumn,
-  toggleCandidateSort,
-} from "./constants";
 
-export function CandidatesFlatList({
-  sort,
-  onSortChange,
+const ROW_HEIGHT = 52;
+const SKELETON_ROWS = Array.from({ length: 10 }, (_, i) => `row-${i}`);
+
+export function MediaFlatList<S extends string>({
+  label,
   table,
-  parentRef,
-  allItems,
+  sortColumn,
+  sortArrow,
+  onSort,
+  items,
   orderedIds,
+  totalCount,
   selectedIds,
   onToggle,
-  allSelected,
+  selectAll,
   onToggleAll,
-  showError,
+  gateSelection = false,
   error,
+  errorTitle,
   onRetry,
   isInitialLoading,
+  emptyTitle,
+  emptyDescription,
   hasNextPage,
   isFetchingNextPage,
   onLoadMore,
 }: {
-  sort: CandidateSortKey;
-  onSortChange: (sort: CandidateSortKey) => void;
-  table: TableColumns<MediaFile, CandidateSortColumn>;
-  parentRef: RefObject<HTMLDivElement | null>;
-  allItems: MediaFile[];
+  label: string;
+  table: TableColumns<MediaFile, S>;
+  sortColumn: S;
+  sortArrow: "↑" | "↓" | null;
+  onSort: (column: S) => void;
+  items: MediaFile[];
   orderedIds: number[];
-  selectedIds: Set<number>;
+  totalCount?: number;
+  selectedIds: ReadonlySet<number>;
   onToggle: IdToggleHandler;
-  allSelected: boolean;
+  selectAll: boolean | "indeterminate";
   onToggleAll: () => void;
-  showError: boolean;
+  gateSelection?: boolean;
   error: unknown;
+  errorTitle: string;
   onRetry: () => void;
   isInitialLoading: boolean;
+  emptyTitle: string;
+  emptyDescription: string;
   hasNextPage: boolean;
   isFetchingNextPage: boolean;
   onLoadMore: () => void;
 }) {
-  // TanStack Virtual returns non-memoizable functions; React Compiler intentionally skips this hook.
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const isScanning = useIsScanning();
   const virtualizer = useVirtualizer({
-    count: hasNextPage ? allItems.length + 1 : allItems.length,
-    getScrollElement: () => parentRef.current,
-    estimateSize: () => 52,
+    count: hasNextPage ? items.length + 1 : items.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => ROW_HEIGHT,
     overscan: 15,
   });
 
   const virtualItems = virtualizer.getVirtualItems();
+  const lastIndex = virtualItems[virtualItems.length - 1]?.index;
   useEffect(() => {
-    const last = virtualItems[virtualItems.length - 1];
-    if (!last) return;
     if (
-      last.index >= allItems.length - 1 &&
+      lastIndex != null &&
+      lastIndex >= items.length - 1 &&
       hasNextPage &&
       !isFetchingNextPage
     ) {
       onLoadMore();
     }
-  }, [
-    virtualItems,
-    allItems.length,
-    hasNextPage,
-    isFetchingNextPage,
-    onLoadMore,
-  ]);
+  }, [lastIndex, items.length, hasNextPage, isFetchingNextPage, onLoadMore]);
 
   const columns = table.columns;
 
   return (
-    <div className="bg-surface border border-line rounded-(--radius) overflow-hidden flex flex-col h-full">
+    <div
+      role="table"
+      aria-label={label}
+      aria-rowcount={(totalCount ?? items.length) + 1}
+      className="bg-surface border border-line rounded-(--radius) overflow-hidden flex flex-col h-full"
+    >
       <div
+        role="row"
         className={cn(
           FLAT_ROW_CLASS,
           "py-3 text-xs uppercase tracking-wider text-muted-fg font-bold bg-surface-2 border-b border-line shrink-0",
         )}
       >
-        <div className="w-11 flex justify-center shrink-0">
+        <div role="columnheader" className="w-11 flex justify-center shrink-0">
           <Checkbox
-            checked={allSelected}
+            checked={selectAll}
             onCheckedChange={onToggleAll}
+            aria-label="Select every loaded file"
             className="size-4 rounded-md cursor-pointer"
           />
         </div>
         <ColumnHeaders
           columns={columns}
-          sortColumn={candidateSortColumn(sort)}
-          sortArrow={candidateSortArrow(sort)}
-          onSort={(column) => onSortChange(toggleCandidateSort(sort, column))}
+          sortColumn={sortColumn}
+          sortArrow={sortArrow}
+          onSort={onSort}
         />
       </div>
 
-      {showError ? (
-        <QueryErrorState
-          error={error}
-          onRetry={onRetry}
-          title="Failed to load candidates"
-        />
+      {error ? (
+        <QueryErrorState error={error} onRetry={onRetry} title={errorTitle} />
       ) : isInitialLoading ? (
         <div className="flex-1 overflow-auto">
-          {Array.from({ length: 10 }).map((_, i) => (
+          {SKELETON_ROWS.map((id) => (
             <div
-              // biome-ignore lint/suspicious/noArrayIndexKey: reason: static, fixed-length skeleton placeholder list with no stable identity
-              key={i}
+              key={id}
               className={cn(FLAT_ROW_CLASS, "border-b border-line-soft")}
-              style={{ height: 52 }}
+              style={{ height: ROW_HEIGHT }}
             >
               <div className="w-11 flex justify-center shrink-0">
                 <Skeleton className="w-4 h-4 rounded-md" />
@@ -152,57 +157,48 @@ export function CandidatesFlatList({
             </div>
           ))}
         </div>
-      ) : allItems.length === 0 ? (
+      ) : items.length === 0 ? (
         <EmptyState
           className="flex-1"
-          icon={
-            <svg
-              aria-hidden="true"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              className="w-5 h-5"
-            >
-              <circle cx="11" cy="11" r="8" />
-              <line x1="21" y1="21" x2="16.65" y2="16.65" />
-            </svg>
+          icon={<SearchIcon className="w-5 h-5" />}
+          title={isScanning ? "Scanning your library…" : emptyTitle}
+          description={
+            isScanning
+              ? "Files appear here as they are indexed."
+              : emptyDescription
           }
-          title="No candidates match"
-          description="Try adjusting your filters or trigger a scan to index new files."
         />
       ) : (
-        <div ref={parentRef} className="flex-1 overflow-auto">
+        <div ref={scrollRef} className="flex-1 overflow-auto">
           <div
             style={{ height: virtualizer.getTotalSize(), position: "relative" }}
           >
-            {virtualItems.map((vRow) => (
+            {virtualItems.map((row) => (
               <div
-                key={vRow.key}
+                key={row.key}
                 style={{
                   position: "absolute",
-                  top: vRow.start,
-                  height: vRow.size,
+                  top: row.start,
+                  height: row.size,
                   width: "100%",
                 }}
               >
-                {vRow.index < allItems.length ? (
+                {row.index < items.length ? (
                   <MediaFlatRow
-                    item={allItems[vRow.index]}
-                    index={vRow.index}
+                    item={items[row.index]}
+                    index={row.index}
                     orderedIds={orderedIds}
                     columns={columns}
-                    selected={selectedIds.has(allItems[vRow.index].id)}
+                    selected={selectedIds.has(items[row.index].id)}
                     onToggle={onToggle}
-                    href={BROWSE_ROUTES.FILE(allItems[vRow.index].id)}
+                    href={BROWSE_ROUTES.FILE(items[row.index].id)}
+                    gateSelection={gateSelection}
                   />
                 ) : (
                   <div className="flex items-center justify-center h-full text-muted-dim text-sm">
                     {isFetchingNextPage
                       ? "Loading more…"
-                      : hasNextPage
-                        ? "Scroll to load more"
-                        : "End of list"}
+                      : "Scroll to load more"}
                   </div>
                 )}
               </div>

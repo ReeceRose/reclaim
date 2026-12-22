@@ -70,7 +70,7 @@ export default function ErrorPage({
         onClick={retry}
         className="inline-flex items-center justify-center h-10 px-5 rounded-xl text-sm font-semibold text-on-brand"
         style={{
-          background: "linear-gradient(145deg, var(--brand), var(--brand-2))",
+          background: "var(--brand-gradient)",
           boxShadow: "0 4px 14px var(--brand-soft)",
         }}
       >

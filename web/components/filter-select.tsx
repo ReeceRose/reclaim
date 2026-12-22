@@ -30,6 +30,7 @@ export function FilterSelect({
       onValueChange={(v) => onChange(v === "_all" ? "" : v)}
     >
       <SelectTrigger
+        aria-label={`${label}: ${selectedLabel ?? "All"}`}
         className={cn(
           "rounded-xl text-sm h-auto py-2.5 gap-1 transition-colors",
           active ? "border-brand/45 bg-brand/7" : "bg-surface",

@@ -21,13 +21,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import {
-  ApiError,
-  api,
-  type Encoder,
-  type Profile,
-  type TargetCodec,
-} from "@/lib/api";
+import { api, type Encoder, type Profile, type TargetCodec } from "@/lib/api";
+import { apiErrorMessage } from "@/lib/query-errors";
+import { invalidateProfiles, queryKeys } from "@/lib/query-keys";
 import { LabelWithHelp } from "./help-tip";
 
 export function DeleteProfileDialog({
@@ -57,7 +53,7 @@ export function DeleteProfileDialog({
             <span className="font-semibold text-text">
               &ldquo;{profile?.name}&rdquo;
             </span>
-            ? This cannot be undone.
+            ? Jobs that already ran with it keep their history.
           </p>
         </div>
         <DialogFooter className="px-6 py-4 border-t border-line flex justify-end gap-2">
@@ -136,7 +132,7 @@ export function ProfileDialog({
 }) {
   const qc = useQueryClient();
   const { data: encoderData } = useQuery({
-    queryKey: ["encoders"],
+    queryKey: queryKeys.encoders,
     queryFn: api.encoders,
     staleTime: Infinity,
   });
@@ -151,6 +147,10 @@ export function ProfileDialog({
   const [loading, setLoading] = useState(false);
 
   const encoder = encoders?.find((e) => e.codec === codec);
+
+  const crfValid =
+    !encoder ||
+    (Number.isInteger(crf) && crf >= encoder.crf_min && crf <= encoder.crf_max);
 
   function handleCodecChange(next: string) {
     const enc = encoders?.find((e) => e.codec === next);
@@ -178,12 +178,10 @@ export function ProfileDialog({
         await api.createProfile(body);
         toast.success("Profile created");
       }
-      qc.invalidateQueries({ queryKey: ["profiles"] });
-      qc.invalidateQueries({ queryKey: ["stats"] });
-      qc.invalidateQueries({ queryKey: ["candidates"] });
+      void invalidateProfiles(qc);
       onClose();
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Save failed");
+      toast.error("Save failed", { description: apiErrorMessage(err) });
     } finally {
       setLoading(false);
     }
@@ -202,12 +200,22 @@ export function ProfileDialog({
         </DialogHeader>
         <div className="px-6 py-5 space-y-4">
           <div>
-            <Label className="text-xs font-semibold mb-1.5 block">Name</Label>
-            <Input value={name} onChange={(e) => setName(e.target.value)} />
+            <Label
+              htmlFor="profile-name"
+              className="text-xs font-semibold mb-1.5 block"
+            >
+              Name
+            </Label>
+            <Input
+              id="profile-name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
           </div>
           <div>
             <LabelWithHelp
               label="Codec"
+              htmlFor="profile-codec"
               help={
                 <>
                   The codec the encode produces. <strong>HEVC</strong> (libx265)
@@ -222,7 +230,10 @@ export function ProfileDialog({
             />
             {encoders ? (
               <Select value={codec} onValueChange={handleCodecChange}>
-                <SelectTrigger className="rounded-lg text-sm">
+                <SelectTrigger
+                  id="profile-codec"
+                  className="rounded-lg text-sm"
+                >
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -258,20 +269,42 @@ export function ProfileDialog({
           </div>
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <LabelWithHelp label="CRF" help={crfHelp(codec, encoder)} />
+              <LabelWithHelp
+                label="CRF"
+                htmlFor="profile-crf"
+                help={crfHelp(codec, encoder)}
+              />
               <Input
+                id="profile-crf"
                 type="number"
                 min={encoder?.crf_min ?? 0}
                 max={encoder?.crf_max ?? 51}
                 value={crf}
                 onChange={(e) => setCrf(Number(e.target.value))}
+                aria-describedby="profile-crf-hint"
+                aria-invalid={!crfValid}
               />
+              <p
+                id="profile-crf-hint"
+                className={`text-xs mt-1 ${crfValid ? "text-muted-dim" : "text-red"}`}
+              >
+                {crfValid
+                  ? `Lower is better quality and bigger files. ${codec === "av1" ? "28–35" : "24–28"} suits most libraries.`
+                  : `Enter a whole number from ${encoder?.crf_min} to ${encoder?.crf_max}.`}
+              </p>
             </div>
             <div>
-              <LabelWithHelp label="Preset" help={presetHelp(codec)} />
+              <LabelWithHelp
+                label="Preset"
+                htmlFor="profile-preset"
+                help={presetHelp(codec)}
+              />
               {encoder ? (
                 <Select value={preset} onValueChange={setPreset}>
-                  <SelectTrigger className="rounded-lg text-sm">
+                  <SelectTrigger
+                    id="profile-preset"
+                    className="rounded-lg text-sm"
+                  >
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -290,6 +323,7 @@ export function ProfileDialog({
           <div>
             <LabelWithHelp
               label="Extra args"
+              htmlFor="profile-extra"
               help={
                 <>
                   Raw flags appended to the{" "}
@@ -303,6 +337,7 @@ export function ProfileDialog({
               }
             />
             <Input
+              id="profile-extra"
               className="font-mono text-sm"
               value={extra}
               onChange={(e) => setExtra(e.target.value)}
@@ -318,11 +353,12 @@ export function ProfileDialog({
           </Button>
           <Button
             onClick={() => void handleSave()}
-            disabled={loading || !name || !encoder?.available}
+            disabled={
+              loading || !name.trim() || !crfValid || !encoder?.available
+            }
             className="rounded-xl"
             style={{
-              background:
-                "linear-gradient(145deg, var(--brand), var(--brand-2))",
+              background: "var(--brand-gradient)",
             }}
           >
             {loading ? "Saving…" : "Save"}

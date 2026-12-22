@@ -50,6 +50,7 @@ func (s *Server) handleGetSettings(c *echo.Context) error {
 		"notify_delay_seconds":  notifyCfg.DelaySeconds,
 		"notify_webhook_url":    notifyCfg.WebhookURL,
 		"notify_webhook_format": notifyCfg.WebhookFormat,
+		"notify_job_failed":     notifyCfg.JobFailed,
 	}
 	// An always-open window (start == end) never flips, so it has no next
 	// transition to count down to.
@@ -93,13 +94,33 @@ type settingsRequest struct {
 	NotifyDelaySeconds  *int    `json:"notify_delay_seconds"`
 	NotifyWebhookURL    *string `json:"notify_webhook_url"`
 	NotifyWebhookFormat *string `json:"notify_webhook_format"`
+	NotifyJobFailed     *bool   `json:"notify_job_failed"`
 }
 
 // notifyTouched reports whether the request carries any notification field, so
 // a PUT that only changes the encode window doesn't rewrite the notify columns.
 func (r *settingsRequest) notifyTouched() bool {
 	return r.NotifyEnabled != nil || r.NotifyDelaySeconds != nil ||
-		r.NotifyWebhookURL != nil || r.NotifyWebhookFormat != nil
+		r.NotifyWebhookURL != nil || r.NotifyWebhookFormat != nil || r.NotifyJobFailed != nil
+}
+
+func (r *settingsRequest) applyNotify(cfg store.NotifySettings) store.NotifySettings {
+	if r.NotifyEnabled != nil {
+		cfg.Enabled = *r.NotifyEnabled
+	}
+	if r.NotifyDelaySeconds != nil {
+		cfg.DelaySeconds = *r.NotifyDelaySeconds
+	}
+	if r.NotifyWebhookURL != nil {
+		cfg.WebhookURL = *r.NotifyWebhookURL
+	}
+	if r.NotifyWebhookFormat != nil {
+		cfg.WebhookFormat = *r.NotifyWebhookFormat
+	}
+	if r.NotifyJobFailed != nil {
+		cfg.JobFailed = *r.NotifyJobFailed
+	}
+	return cfg
 }
 
 func (s *Server) handlePutSettings(c *echo.Context) error {
@@ -111,6 +132,13 @@ func (s *Server) handlePutSettings(c *echo.Context) error {
 	// validated alongside the live knobs but written to the settings row.
 	if req.ClockFormat != nil && !store.ValidClockFormat(*req.ClockFormat) {
 		return badRequest(c, "clock_format must be \"12h\" or \"24h\"")
+	}
+	var notifyCfg store.NotifySettings
+	if req.notifyTouched() && s.store != nil {
+		notifyCfg = req.applyNotify(s.store.Settings.Notify(c.Request().Context()))
+		if err := notifyCfg.Validate(); err != nil {
+			return badRequest(c, err.Error())
+		}
 	}
 	if err := s.live.Update(req.LiveOverrides); err != nil {
 		return badRequest(c, err.Error())
@@ -128,22 +156,8 @@ func (s *Server) handlePutSettings(c *echo.Context) error {
 	// Notification settings are persisted too: a webhook URL typed into the UI
 	// has no env var behind it to be re-seeded from on restart.
 	if req.notifyTouched() && s.store != nil {
-		ctx := c.Request().Context()
-		cfg := s.store.Settings.Notify(ctx)
-		if req.NotifyEnabled != nil {
-			cfg.Enabled = *req.NotifyEnabled
-		}
-		if req.NotifyDelaySeconds != nil {
-			cfg.DelaySeconds = *req.NotifyDelaySeconds
-		}
-		if req.NotifyWebhookURL != nil {
-			cfg.WebhookURL = *req.NotifyWebhookURL
-		}
-		if req.NotifyWebhookFormat != nil {
-			cfg.WebhookFormat = *req.NotifyWebhookFormat
-		}
-		if err := s.store.Settings.SetNotify(ctx, cfg); err != nil {
-			return badRequest(c, err.Error())
+		if err := s.store.Settings.SetNotify(c.Request().Context(), notifyCfg); err != nil {
+			return serverError(c, err)
 		}
 	}
 	return s.handleGetSettings(c)

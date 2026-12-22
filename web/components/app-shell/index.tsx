@@ -37,6 +37,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       <MobileHeader
         wsConnected={shell.wsConnected}
+        isScanning={shell.isScanning}
+        scanProgressDetail={shell.scanProgressDetail}
+        encodeWindow={shell.encodeWindow}
+        queuePause={shell.queuePause}
         unreadCount={shell.unreadCount}
         onOpenNotifications={() => setNotifOpen(true)}
       />
@@ -52,7 +56,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         onOpenChange={setReleaseNotesOpen}
       />
 
-      <MobileBottomNav pathname={shell.pathname} />
+      <MobileBottomNav
+        pathname={shell.pathname}
+        navBadges={shell.navBadges}
+        encodeWindow={shell.encodeWindow}
+        queuePause={shell.queuePause}
+        username={shell.username}
+        version={shell.version}
+        hasNewRelease={shell.hasNewRelease}
+        onOpenReleaseNotes={openReleaseNotes}
+        onLogout={() => void shell.handleLogout()}
+      />
 
       <TooltipLayer />
     </div>

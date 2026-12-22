@@ -2,6 +2,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { api, type ClockFormat } from "@/lib/api";
+import { queryKeys } from "@/lib/query-keys";
 
 /**
  * useClockFormat reads the instance-wide 12h/24h display preference. It shares
@@ -10,7 +11,7 @@ import { api, type ClockFormat } from "@/lib/api";
  */
 export function useClockFormat(): ClockFormat {
   const { data } = useQuery({
-    queryKey: ["settings"],
+    queryKey: queryKeys.settings,
     queryFn: api.settings,
   });
   return data?.clock_format === "24h" ? "24h" : "12h";

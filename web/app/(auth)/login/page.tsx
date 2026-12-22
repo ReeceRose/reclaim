@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ApiError, api } from "@/lib/api";
+import { queryKeys } from "@/lib/query-keys";
 
 export default function LoginPage() {
   const qc = useQueryClient();
@@ -20,7 +21,7 @@ export default function LoginPage() {
     setLoading(true);
     try {
       await api.login(username, password);
-      await qc.invalidateQueries({ queryKey: ["session"] });
+      await qc.invalidateQueries({ queryKey: queryKeys.session });
       router.replace("/");
     } catch (err) {
       toast.error(
@@ -41,8 +42,14 @@ export default function LoginPage() {
       style={{ background: "var(--surface)" }}
     >
       <div className="mb-4">
-        <Label className="block text-xs font-semibold mb-1.5">Username</Label>
+        <Label
+          htmlFor="login-username"
+          className="block text-xs font-semibold mb-1.5"
+        >
+          Username
+        </Label>
         <Input
+          id="login-username"
           value={username}
           onChange={(e) => setUsername(e.target.value)}
           autoComplete="username"
@@ -50,8 +57,14 @@ export default function LoginPage() {
         />
       </div>
       <div className="mb-4">
-        <Label className="block text-xs font-semibold mb-1.5">Password</Label>
+        <Label
+          htmlFor="login-password"
+          className="block text-xs font-semibold mb-1.5"
+        >
+          Password
+        </Label>
         <Input
+          id="login-password"
           type="password"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
@@ -64,7 +77,7 @@ export default function LoginPage() {
         disabled={loading}
         className="w-full h-10 rounded-xl text-sm font-semibold text-on-brand"
         style={{
-          background: "linear-gradient(145deg, var(--brand), var(--brand-2))",
+          background: "var(--brand-gradient)",
           boxShadow: "0 4px 14px var(--brand-soft)",
         }}
       >

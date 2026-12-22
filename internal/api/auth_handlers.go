@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -13,7 +14,10 @@ import (
 	"reclaim/internal/version"
 )
 
-const minPasswordLen = 8
+const (
+	minPasswordLen = 8
+	maxPasswordLen = 72
+)
 
 type credentialsRequest struct {
 	Username string `json:"username"`
@@ -26,6 +30,9 @@ func (r credentialsRequest) validate() error {
 	}
 	if len(r.Password) < minPasswordLen {
 		return errors.New("password must be at least 8 characters")
+	}
+	if len(r.Password) > maxPasswordLen {
+		return errors.New("password must be at most 72 bytes long")
 	}
 	return nil
 }
@@ -117,19 +124,25 @@ func (s *Server) handleChangeCredentials(c *echo.Context) error {
 	if err != nil {
 		return serverError(c, err)
 	}
+	IssueSession(c.Response(), req.Username, s.store.Settings.SessionSecret(), isSecureRequest(c.Request()))
 	return c.JSON(http.StatusOK, map[string]any{"username": req.Username})
 }
 
+// clientIP is the address the login limiter counts against. Forwarded headers
+// are only believed from a private or loopback peer, and only their last entry,
+// which that proxy appended itself; earlier ones are whatever the client sent.
 func clientIP(r *http.Request) string {
-	if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
-		if i := strings.IndexByte(fwd, ','); i >= 0 {
-			return strings.TrimSpace(fwd[:i])
-		}
-		return strings.TrimSpace(fwd)
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
 	}
-	host := r.RemoteAddr
-	if i := strings.LastIndexByte(host, ':'); i >= 0 {
-		return host[:i]
+	peer := net.ParseIP(host)
+	if peer == nil || (!peer.IsPrivate() && !peer.IsLoopback()) {
+		return host
+	}
+	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+	if last := strings.TrimSpace(hops[len(hops)-1]); net.ParseIP(last) != nil {
+		return last
 	}
 	return host
 }
@@ -160,6 +173,11 @@ func (l *rateLimiter) allow(key string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now()
+	for k, w := range l.attempts {
+		if now.Sub(w.start) > l.window {
+			delete(l.attempts, k)
+		}
+	}
 	w, ok := l.attempts[key]
 	if !ok || now.Sub(w.start) > l.window {
 		l.attempts[key] = &window{count: 1, start: now}

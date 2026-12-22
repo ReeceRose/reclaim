@@ -25,10 +25,11 @@
   --line-soft: #262626;
   --text: #f4f4f4;
   --muted: #a8a8a8;
-  --muted-dim: #6f6f6f;
+  --muted-dim: #949494;
   --brand: #4589ff;
   --brand-2: #2e6ce0;
   --on-brand: #ffffff;
+  --brand-gradient: linear-gradient(145deg, var(--brand-2), #2459c0);
   --brand-soft: color-mix(in srgb, var(--brand) 15%, transparent);
   --brand-line: color-mix(in srgb, var(--brand) 42%, transparent);
   --green: #42be65;
@@ -39,7 +40,7 @@
   --sky: #33b1ff;
   --gold: #f1c21b;
   --rose: #ff7eb6;
-  --slate: #6f6f6f;
+  --slate: #949494;
 
   /* --- shadcn semantic tokens mapped onto Carbon --- */
   --background: var(--bg);

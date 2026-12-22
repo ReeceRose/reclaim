@@ -106,7 +106,8 @@ func (m *Metadata) Upsert(ctx context.Context, meta *MediaMetadata) error {
 		ON CONFLICT(key) DO UPDATE SET
 			media_type=excluded.media_type, tmdb_id=excluded.tmdb_id,
 			title=excluded.title, tagline=excluded.tagline, overview=excluded.overview,
-			poster_path=excluded.poster_path, backdrop_path=excluded.backdrop_path,
+			poster_path=CASE WHEN media_metadata.is_manual=1 THEN media_metadata.poster_path ELSE excluded.poster_path END,
+			backdrop_path=CASE WHEN media_metadata.is_manual=1 THEN media_metadata.backdrop_path ELSE excluded.backdrop_path END,
 			release_year=excluded.release_year, release_date=excluded.release_date,
 			runtime_mins=excluded.runtime_mins,
 			vote_average=excluded.vote_average, vote_count=excluded.vote_count,
@@ -242,7 +243,7 @@ func (m *Metadata) SetManual(ctx context.Context, key, mediaType string, posterP
 
 func (m *Metadata) StaleEntries(ctx context.Context) ([]StaleEntry, error) {
 	rows, err := m.r.QueryContext(ctx,
-		"SELECT key, media_type, status, is_manual, no_match, fetched_at FROM media_metadata WHERE is_manual=0 AND no_match=0",
+		"SELECT key, media_type, status, is_manual, no_match, fetched_at FROM media_metadata",
 	)
 	if err != nil {
 		return nil, err

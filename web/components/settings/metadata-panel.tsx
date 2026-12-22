@@ -1,7 +1,6 @@
 "use client";
 
 import { Button } from "@/components/ui/button";
-import { Label } from "@/components/ui/label";
 
 export function MetadataPanel({
   tmdbConfigured,
@@ -22,9 +21,7 @@ export function MetadataPanel({
       </div>
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
-          <Label className="text-xs font-semibold block mb-0.5">
-            TMDB API key
-          </Label>
+          <div className="text-xs font-semibold mb-0.5">TMDB API key</div>
           {tmdbConfigured ? (
             <p className="text-xs text-green font-mono">
               Configured · TMDB_API_KEY env var

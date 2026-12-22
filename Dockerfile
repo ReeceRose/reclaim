@@ -59,11 +59,10 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 
 # ── Minimal final image ────────────────────────────────────────────────────────
 # Pin Alpine minor + ffmpeg package so encode behavior stays stable across rebuilds.
-FROM alpine:3.21 AS runtime-base
+FROM alpine:3.22 AS runtime-base
 
-ARG FFMPEG_VERSION=6.1.2-r1
-RUN apk add --no-cache "ffmpeg=${FFMPEG_VERSION}" su-exec && \
-    adduser -D -H -u 1000 reclaim
+ARG FFMPEG_VERSION=6.1.2-r2
+RUN apk add --no-cache "ffmpeg=${FFMPEG_VERSION}" su-exec
 
 LABEL org.opencontainers.image.source="https://github.com/ReeceRose/reclaim" \
       org.reclaim.ffmpeg.version="${FFMPEG_VERSION}"
@@ -71,8 +70,8 @@ LABEL org.opencontainers.image.source="https://github.com/ReeceRose/reclaim" \
 COPY docker-entrypoint.sh /docker-entrypoint.sh
 RUN chmod +x /docker-entrypoint.sh
 
-# Stays root at startup so the entrypoint can create a uid/gid matching
-# PUID/PGID and drop to it via su-exec before exec'ing the binary.
+# Stays root at startup so the entrypoint can own /data as PUID/PGID and drop
+# to those ids via su-exec before exec'ing the binary.
 EXPOSE 8080
 ENTRYPOINT ["/docker-entrypoint.sh"]
 

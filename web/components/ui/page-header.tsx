@@ -15,7 +15,7 @@ export function PageHeader({
       style={{ background: "rgba(22,22,22,.82)", backdropFilter: "blur(10px)" }}
     >
       <div className="min-w-0">
-        <div className="text-title font-bold tracking-tight">{title}</div>
+        <h1 className="text-title font-bold tracking-tight">{title}</h1>
         {subtitle != null && (
           <div className="text-sm text-muted-fg mt-px">{subtitle}</div>
         )}

@@ -32,6 +32,7 @@ type NotifySettings struct {
 	DelaySeconds  int
 	WebhookURL    string
 	WebhookFormat string
+	JobFailed     bool
 }
 
 // DefaultNotifySettings is what a row that predates the columns — or holds
@@ -83,15 +84,17 @@ func (s *Settings) Notify(ctx context.Context) NotifySettings {
 		delay   sql.NullInt64
 		hookURL sql.NullString
 		format  sql.NullString
+		failed  bool
 	)
 	err := s.r.QueryRowContext(ctx, `
-		SELECT notify_enabled, notify_delay_seconds, notify_webhook_url, notify_webhook_format
+		SELECT notify_enabled, notify_delay_seconds, notify_webhook_url, notify_webhook_format, notify_job_failed
 		FROM settings WHERE id = 1`,
-	).Scan(&enabled, &delay, &hookURL, &format)
+	).Scan(&enabled, &delay, &hookURL, &format, &failed)
 	if err != nil {
 		return out
 	}
 
+	out.JobFailed = failed
 	if enabled.Valid {
 		out.Enabled = enabled.Int64 != 0
 	}
@@ -109,6 +112,22 @@ func (s *Settings) Notify(ctx context.Context) NotifySettings {
 
 // SetNotify validates and stores the notification settings.
 func (s *Settings) SetNotify(ctx context.Context, n NotifySettings) error {
+	if err := n.Validate(); err != nil {
+		return err
+	}
+	_, err := s.w.ExecContext(ctx, `
+		UPDATE settings SET
+			notify_enabled = ?, notify_delay_seconds = ?,
+			notify_webhook_url = ?, notify_webhook_format = ?,
+			notify_job_failed = ?
+		WHERE id = 1`,
+		btoi(n.Enabled), n.DelaySeconds, strings.TrimSpace(n.WebhookURL), n.WebhookFormat,
+		btoi(n.JobFailed),
+	)
+	return err
+}
+
+func (n NotifySettings) Validate() error {
 	if n.DelaySeconds < 0 || n.DelaySeconds > MaxNotifyDelaySeconds {
 		return fmt.Errorf("notify_delay_seconds must be between 0 and %d", MaxNotifyDelaySeconds)
 	}
@@ -116,17 +135,8 @@ func (s *Settings) SetNotify(ctx context.Context, n NotifySettings) error {
 		return fmt.Errorf("notify_webhook_format must be one of %q, %q, %q, %q",
 			WebhookFormatJSON, WebhookFormatDiscord, WebhookFormatSlack, WebhookFormatNtfy)
 	}
-	hookURL := strings.TrimSpace(n.WebhookURL)
-	if err := ValidateWebhookURL(hookURL); err != nil {
+	if err := ValidateWebhookURL(strings.TrimSpace(n.WebhookURL)); err != nil {
 		return fmt.Errorf("notify_webhook_url: %w", err)
 	}
-
-	_, err := s.w.ExecContext(ctx, `
-		UPDATE settings SET
-			notify_enabled = ?, notify_delay_seconds = ?,
-			notify_webhook_url = ?, notify_webhook_format = ?
-		WHERE id = 1`,
-		btoi(n.Enabled), n.DelaySeconds, hookURL, n.WebhookFormat,
-	)
-	return err
+	return nil
 }

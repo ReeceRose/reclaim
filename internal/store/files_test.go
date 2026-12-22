@@ -266,7 +266,7 @@ func TestTVGroupProgressFilter(t *testing.T) {
 
 	titles := func(p TVProgress) []string {
 		t.Helper()
-		rows, err := s.Media.TVSeriesGroups(ctx, TVGroupFilter{Progress: p}, 50, 0)
+		rows, err := s.Media.TVSeriesGroups(ctx, TVGroupFilter{Progress: p}, SeriesSortTitleAsc, 50, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -306,7 +306,7 @@ func TestTVGroupProgressFilter(t *testing.T) {
 		}
 	}
 
-	all, err := s.Media.TVSeriesGroups(ctx, TVGroupFilter{}, 50, 0)
+	all, err := s.Media.TVSeriesGroups(ctx, TVGroupFilter{}, SeriesSortTitleAsc, 50, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +336,7 @@ func TestTVGroupProgressFilter(t *testing.T) {
 		t.Fatalf("partial season count = %d, want 1", seasonTotal)
 	}
 
-	if _, err := s.Media.TVSeriesGroups(ctx, TVGroupFilter{Progress: "bogus"}, 50, 0); err == nil {
+	if _, err := s.Media.TVSeriesGroups(ctx, TVGroupFilter{Progress: "bogus"}, SeriesSortTitleAsc, 50, 0); err == nil {
 		t.Fatal("want error for unknown progress value")
 	}
 }

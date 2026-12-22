@@ -185,7 +185,8 @@ func (s *Settings) CompleteSetup(ctx context.Context, username, plaintext string
 	return err
 }
 
-// ChangeCredentials replaces username and password on an already-configured instance.
+// ChangeCredentials replaces username and password on an already-configured
+// instance and rotates the session secret, signing out every existing session.
 func (s *Settings) ChangeCredentials(ctx context.Context, username, plaintext string) error {
 	if !s.IsSetupComplete() {
 		return ErrSetupNotComplete
@@ -194,21 +195,50 @@ func (s *Settings) ChangeCredentials(ctx context.Context, username, plaintext st
 	if err != nil {
 		return err
 	}
-	_, err = s.w.ExecContext(ctx, `
-		UPDATE settings SET auth_username = ?, auth_password_hash = ? WHERE id = 1`,
-		strings.ToLower(username), string(hash),
-	)
-	return err
+	enc, secret, err := newSessionSecret()
+	if err != nil {
+		return err
+	}
+	if _, err := s.w.ExecContext(ctx, `
+		UPDATE settings SET auth_username = ?, auth_password_hash = ?, session_secret = ? WHERE id = 1`,
+		strings.ToLower(username), string(hash), enc,
+	); err != nil {
+		return err
+	}
+	s.cacheSecret(secret)
+	return nil
+}
+
+func (s *Settings) cacheSecret(secret []byte) {
+	s.mu.Lock()
+	s.secret = secret
+	s.mu.Unlock()
+}
+
+func newSessionSecret() (encoded string, secret []byte, err error) {
+	secret = make([]byte, 32)
+	if _, err := rand.Read(secret); err != nil {
+		return "", nil, fmt.Errorf("generate secret: %w", err)
+	}
+	return base64.StdEncoding.EncodeToString(secret), secret, nil
 }
 
 // ResetAuth clears credentials so first-run setup is required again.
 func (s *Settings) ResetAuth(ctx context.Context) error {
-	_, err := s.w.ExecContext(ctx, `
+	enc, secret, err := newSessionSecret()
+	if err != nil {
+		return err
+	}
+	if _, err := s.w.ExecContext(ctx, `
 		UPDATE settings
-		SET auth_username = NULL, auth_password_hash = NULL, setup_completed_at = NULL
-		WHERE id = 1`,
-	)
-	return err
+		SET auth_username = NULL, auth_password_hash = NULL, setup_completed_at = NULL,
+			session_secret = ?
+		WHERE id = 1`, enc,
+	); err != nil {
+		return err
+	}
+	s.cacheSecret(secret)
+	return nil
 }
 
 // ensureSecret generates and persists a 32-byte random session secret if one
@@ -224,13 +254,12 @@ func (s *Settings) ensureSecret(ctx context.Context) error {
 		return nil
 	}
 
-	buf := make([]byte, 32)
-	if _, err := rand.Read(buf); err != nil {
-		return fmt.Errorf("generate secret: %w", err)
+	fresh, _, err := newSessionSecret()
+	if err != nil {
+		return err
 	}
-	_, err := s.w.ExecContext(ctx,
-		"UPDATE settings SET session_secret = ? WHERE id = 1",
-		base64.StdEncoding.EncodeToString(buf),
+	_, err = s.w.ExecContext(ctx,
+		"UPDATE settings SET session_secret = ? WHERE id = 1", fresh,
 	)
 	return err
 }

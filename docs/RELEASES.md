@@ -59,7 +59,7 @@ Pushing the tag triggers the **CI** workflow:
 3. **Landing** — lint, type-check, and build (marketing site on Vercel)
 4. **Docker** — runs only after Go and frontend pass; on tags, builds and pushes the container
 
-The image is pushed to `ghcr.io/<owner>/reclaim` with a single semver tag matching the release version (e.g. tag `v0.0.21` → image `ghcr.io/reecerose/reclaim:0.0.21`). The image will be ready ~3–5 min after the tag is pushed.
+The image is pushed to `ghcr.io/<owner>/reclaim` with a semver tag matching the release version (e.g. tag `v0.0.21` → image `ghcr.io/reecerose/reclaim:0.0.21`). The image will be ready ~3–5 min after the tag is pushed.
 
 ## Pulling a released image
 
@@ -67,7 +67,7 @@ The image is pushed to `ghcr.io/<owner>/reclaim` with a single semver tag matchi
 docker pull ghcr.io/reecerose/reclaim:0.0.21   # exact version (recommended)
 ```
 
-Pin to the full `x.y.z` tag — CI does not publish floating `x.y` or `latest` tags.
+Pin to the full `x.y.z` tag for repeatable deploys. CI also moves `latest` to each stable release; it does not publish floating `x.y` tags.
 
 Deployment steps (ports, volumes, env vars, Unraid): [`docs/DOCKER.md`](DOCKER.md).
 

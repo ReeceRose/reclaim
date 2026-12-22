@@ -65,7 +65,7 @@ func (s *Server) parseFileFilter(c *echo.Context) store.FileFilter {
 // anything the store would not recognise so a stale bookmark fails loudly
 // instead of silently returning the unfiltered library.
 func parseTVGroupFilter(c *echo.Context, search string) (store.TVGroupFilter, error) {
-	f := store.TVGroupFilter{Search: search}
+	f := store.TVGroupFilter{Search: search, Series: strings.TrimSpace(c.QueryParam("series"))}
 	switch p := store.TVProgress(c.QueryParam("progress")); p {
 	case "", store.TVProgressConverted, store.TVProgressPartial,
 		store.TVProgressUnconverted, store.TVProgressMissing:
@@ -145,7 +145,7 @@ func (s *Server) handleGroupedFiles(c *echo.Context) error {
 
 	limit, offset, err := parseLimitOffset(c, defaultPageLimit, maxPageLimit)
 	if err != nil {
-		return err
+		return badRequest(c, err.Error())
 	}
 
 	group, err := parseTVGroupFilter(c, filter.Search)
@@ -153,8 +153,13 @@ func (s *Server) handleGroupedFiles(c *echo.Context) error {
 		return badRequest(c, err.Error())
 	}
 
+	sort := store.TVSeriesSort(defaultStr(c.QueryParam("sort"), string(store.SeriesSortTitleAsc)))
+	if !store.ValidSeriesSort(sort) {
+		return badRequest(c, "sort must be title_asc, size_desc, savings_desc, or episodes_desc")
+	}
+
 	ctx := c.Request().Context()
-	rows, err := s.store.Media.TVSeriesGroups(ctx, group, limit, offset)
+	rows, err := s.store.Media.TVSeriesGroups(ctx, group, sort, limit, offset)
 	if err != nil {
 		return serverError(c, err)
 	}
@@ -249,7 +254,7 @@ func (s *Server) handleSeasonsRanked(c *echo.Context) error {
 
 	limit, offset, err := parseLimitOffset(c, defaultPageLimit, maxPageLimit)
 	if err != nil {
-		return err
+		return badRequest(c, err.Error())
 	}
 
 	group, err := parseTVGroupFilter(c, strings.TrimSpace(c.QueryParam("search")))
@@ -329,7 +334,7 @@ func (s *Server) handleGroupedFileEpisodes(c *echo.Context) error {
 
 	limit, offset, err := parseLimitOffset(c, defaultPageLimit, maxPageLimit)
 	if err != nil {
-		return err
+		return badRequest(c, err.Error())
 	}
 
 	files, err := s.store.Media.FilesInSeason(c.Request().Context(), store.SeasonQuery{

@@ -69,6 +69,8 @@ type CandidateFilter struct {
 	VideoCodec  string // exact source codec, e.g. "h264"
 	Height      string // resolution bucket, e.g. "fhd", or a legacy exact height
 	Search      string // case-insensitive substring match against path
+	SeriesTitle string
+	Season      *int
 }
 
 // appendFilter adds the shared candidate filter predicates to a WHERE slice.
@@ -102,6 +104,14 @@ func appendFilter(where []string, args []any, f CandidateFilter) ([]string, []an
 		where = append(where, "LOWER(path) LIKE '%' || LOWER(?) || '%'")
 		args = append(args, s)
 	}
+	if f.SeriesTitle != "" {
+		where = append(where, "library_type = 'tv' AND series_title = ?")
+		args = append(args, f.SeriesTitle)
+	}
+	if f.Season != nil {
+		where = append(where, "season_number = ?")
+		args = append(args, *f.Season)
+	}
 	return where, args, nil
 }
 
@@ -125,12 +135,17 @@ const maxCandidateLimit = 200
 
 // jobExclusionSQL excludes files that already have an active or completed job so
 // the same candidate doesn't keep reappearing. failed/cancelled jobs do
-// NOT exclude — those files are eligible to be re-queued.
+// NOT exclude — those files are eligible to be re-queued. A skipped job excludes
+// its file only until the file changes size.
 const jobExclusionSQL = `NOT EXISTS (
 	SELECT 1 FROM transcode_jobs j
 	WHERE j.media_file_id = media_files.id
-	  AND j.status IN ('queued', 'running', 'verifying', 'completed')
+	  AND (j.status IN ('queued', 'running', 'verifying', 'completed')
+	    OR (j.status = 'skipped' AND j.original_size_bytes = media_files.size_bytes))
 )`
+
+const candidateSQL = `status = 'active' AND is_efficient_codec = 0 AND probe_error IS NULL
+	AND video_codec IS NOT NULL AND ` + jobExclusionSQL
 
 // Candidates returns one page of re-encode candidates, ranked and filtered.
 // Files that are already HEVC, missing, failed to probe, or already
@@ -155,11 +170,7 @@ func (m *Media) Candidates(ctx context.Context, q CandidateQuery) ([]MediaFile, 
 
 	var (
 		where = []string{
-			"status = 'active'",
-			"is_efficient_codec = 0",
-			"probe_error IS NULL",
-			"video_codec IS NOT NULL",
-			jobExclusionSQL,
+			candidateSQL,
 		}
 		args []any
 	)
@@ -209,11 +220,7 @@ func (m *Media) Candidates(ctx context.Context, q CandidateQuery) ([]MediaFile, 
 // same exclusions as Candidates so totals line up with paging.
 func (m *Media) CountCandidates(ctx context.Context, filter CandidateFilter) (int64, error) {
 	where := []string{
-		"status = 'active'",
-		"is_efficient_codec = 0",
-		"probe_error IS NULL",
-		"video_codec IS NOT NULL",
-		jobExclusionSQL,
+		candidateSQL,
 	}
 	var args []any
 	var err error
@@ -240,11 +247,7 @@ func (m *Media) CandidatesUnderPathPrefix(ctx context.Context, filter CandidateF
 	}
 
 	where := []string{
-		"status = 'active'",
-		"is_efficient_codec = 0",
-		"probe_error IS NULL",
-		"video_codec IS NOT NULL",
-		jobExclusionSQL,
+		candidateSQL,
 		"path LIKE ? ESCAPE '\\'",
 	}
 	args := []any{likePrefix(prefix)}
@@ -278,11 +281,7 @@ func (m *Media) CandidatesUnderPathPrefix(ctx context.Context, filter CandidateF
 // CountCandidatesUnderPathPrefix returns how many candidates match prefix + filter.
 func (m *Media) CountCandidatesUnderPathPrefix(ctx context.Context, filter CandidateFilter, prefix string) (int64, error) {
 	where := []string{
-		"status = 'active'",
-		"is_efficient_codec = 0",
-		"probe_error IS NULL",
-		"video_codec IS NOT NULL",
-		jobExclusionSQL,
+		candidateSQL,
 		"path LIKE ? ESCAPE '\\'",
 	}
 	args := []any{likePrefix(prefix)}
@@ -306,11 +305,7 @@ func (m *Media) CountCandidatesUnderPathPrefix(ctx context.Context, filter Candi
 // exclusions as Candidates apply.
 func (m *Media) AllCandidates(ctx context.Context, filter CandidateFilter) ([]MediaFile, error) {
 	where := []string{
-		"status = 'active'",
-		"is_efficient_codec = 0",
-		"probe_error IS NULL",
-		"video_codec IS NOT NULL",
-		jobExclusionSQL,
+		candidateSQL,
 	}
 	var args []any
 	where, args, err := appendFilter(where, args, filter)
@@ -364,11 +359,7 @@ func (m *Media) CandidatesByID(ctx context.Context, ids []int64) ([]MediaFile, e
 		}
 		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
 
-		query := mediaQ + ` WHERE status = 'active'
-			AND is_efficient_codec = 0
-			AND probe_error IS NULL
-			AND video_codec IS NOT NULL
-			AND ` + jobExclusionSQL + `
+		query := mediaQ + ` WHERE ` + candidateSQL + `
 			AND id IN (` + placeholders + `)`
 
 		rows, err := m.r.QueryContext(ctx, query, args...)

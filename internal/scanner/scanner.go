@@ -59,6 +59,8 @@ var ErrScanInProgress = errors.New("scan already in progress")
 
 const scanProgressMinInterval = time.Second
 
+const probeTimeout = 60 * time.Second
+
 // ScanKind returns the wire kind for a scan given whether it is forced (full).
 func ScanKind(force bool) string {
 	if force {
@@ -210,6 +212,9 @@ func (s *Scanner) nextScanDelay() time.Duration {
 // The interval is anchored to anchorHHMM (e.g. "00:00") so scans recur at
 // predictable wall-clock times regardless of when the container started.
 func durationUntilNext(now time.Time, interval time.Duration, anchorHHMM string) time.Duration {
+	if interval <= 0 {
+		interval = 24 * time.Hour
+	}
 	var h, m int
 	fmt.Sscanf(anchorHHMM, "%d:%d", &h, &m) //nolint:errcheck — validated on write
 	anchorToday := time.Date(now.Year(), now.Month(), now.Day(), h, m, 0, 0, now.Location())
@@ -450,11 +455,25 @@ func (s *Scanner) scan(ctx context.Context, trigger string, force bool) (*store.
 		}()
 	}
 
+	// Paths the walk could not read. A file below one was not seen, but that says
+	// nothing about whether it still exists.
+	var unreadable []string
+
 	for root, libraryType := range s.roots {
 		lt := libraryType // capture
+		if s.rootLooksUnmounted(root, known) {
+			slog.Error("scanner: library folder is empty but had indexed files; treating it as unmounted", "root", root)
+			unreadable = append(unreadable, root)
+			atomic.AddInt64(&errs, 1)
+			emitProgress(false)
+			continue
+		}
 		werr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				slog.Warn("scanner: walk error", "path", path, "err", err)
+				unreadable = append(unreadable, path)
+				atomic.AddInt64(&errs, 1)
+				emitProgress(false)
 				return nil
 			}
 			if d.IsDir() {
@@ -468,6 +487,7 @@ func (s *Scanner) scan(ctx context.Context, trigger string, force bool) (*store.
 			info, err := d.Info()
 			if err != nil {
 				slog.Warn("scanner: stat error", "path", path, "err", err)
+				unreadable = append(unreadable, path)
 				atomic.AddInt64(&errs, 1)
 				emitProgress(false)
 				return nil
@@ -478,7 +498,12 @@ func (s *Scanner) scan(ctx context.Context, trigger string, force bool) (*store.
 			mtime := info.ModTime().Unix()
 			rec := known[path]
 
-			if !force && rec != nil && rec.SizeBytes == size && rec.Mtime == mtime {
+			if !force && rec != nil && !rec.ProbeFailed && rec.SizeBytes == size && rec.Mtime == mtime {
+				if links := media.LinkCount(info); links != rec.LinkCount {
+					if err := s.store.Media.SetLinkCount(ctx, rec.ID, links); err != nil {
+						slog.Warn("scanner: store link count", "path", path, "err", err)
+					}
+				}
 				atomic.AddInt64(&scanned, 1)
 				emitProgress(false)
 				return nil
@@ -494,6 +519,7 @@ func (s *Scanner) scan(ctx context.Context, trigger string, force bool) (*store.
 		})
 		if werr != nil {
 			slog.Error("scanner: walk failed", "root", root, "err", werr)
+			unreadable = append(unreadable, root)
 			atomic.AddInt64(&errs, 1)
 			emitProgress(false)
 		}
@@ -520,13 +546,18 @@ func (s *Scanner) scan(ctx context.Context, trigger string, force bool) (*store.
 		if _, seen := seenPaths[path]; seen {
 			continue
 		}
+		if underAny(path, unreadable) || !s.stillVanished(ctx, path, rec.ID) {
+			continue
+		}
 
 		// Without a fingerprint we can't tell a rename from a delete, so those
 		// rows skip straight to the path-based check below.
 		if rec.Fingerprint != "" {
 			ni, wasInserted := newlyInserted[rec.Fingerprint]
 			if wasInserted {
-				if merr := s.store.Media.RecordMove(ctx, rec.ID, ni.id, ni.path, s.replaceKeyFor(ni.path, s.libraryTypeFor(ni.path))); merr != nil {
+				if merr := s.store.Media.RecordMove(ctx, rec.ID, ni.id, ni.path, s.replaceKeyFor(ni.path, s.libraryTypeFor(ni.path))); errors.Is(merr, store.ErrJobInFlight) {
+					slog.Info("scanner: move deferred while the file encodes", "from", path, "to", ni.path)
+				} else if merr != nil {
 					slog.Error("scanner: record move", "from", path, "to", ni.path, "err", merr)
 					atomic.AddInt64(&errs, 1)
 				} else {
@@ -540,7 +571,9 @@ func (s *Scanner) scan(ctx context.Context, trigger string, force bool) (*store.
 			// previous scan (e.g. watcher probed it before this diff ran).
 			newFile, ferr := s.store.Media.GetByFingerprintOtherThan(ctx, rec.Fingerprint, rec.ID)
 			if ferr == nil {
-				if merr := s.store.Media.RecordMove(ctx, rec.ID, newFile.ID, newFile.Path, s.replaceKeyFor(newFile.Path, newFile.LibraryType)); merr != nil {
+				if merr := s.store.Media.RecordMove(ctx, rec.ID, newFile.ID, newFile.Path, s.replaceKeyFor(newFile.Path, newFile.LibraryType)); errors.Is(merr, store.ErrJobInFlight) {
+					slog.Info("scanner: move deferred while the file encodes", "from", path, "to", newFile.Path)
+				} else if merr != nil {
 					slog.Error("scanner: record move (db lookup)", "from", path, "to", newFile.Path, "err", merr)
 					atomic.AddInt64(&errs, 1)
 				} else {
@@ -604,6 +637,12 @@ func (s *Scanner) scan(ctx context.Context, trigger string, force bool) (*store.
 		severity = store.SeverityError
 	}
 	scanMsg := scanEventMessage(run)
+	switch n := len(unreadable); {
+	case n == 1:
+		scanMsg += fmt.Sprintf(". Couldn't read %s, so its files were left as they were", unreadable[0])
+	case n > 1:
+		scanMsg += fmt.Sprintf(". Couldn't read %s and %d more, so their files were left as they were", unreadable[0], n-1)
+	}
 	scanMeta := scanJsonMeta(map[string]any{
 		"scan_run_id":   run.ID,
 		"files_scanned": run.FilesScanned,
@@ -613,6 +652,7 @@ func (s *Scanner) scan(ctx context.Context, trigger string, force bool) (*store.
 		"files_removed": run.FilesRemoved,
 		"errors":        run.Errors,
 		"trigger":       run.Trigger,
+		"unreadable":    unreadable[:min(len(unreadable), 10)],
 	})
 	eventID, err := s.store.Events.Insert(ctx, store.EventScanCompleted, severity, scanMsg, scanMeta)
 	if err != nil {
@@ -667,7 +707,11 @@ func (s *Scanner) scan(ctx context.Context, trigger string, force bool) (*store.
 	// Cleanup runs after the scan event so the two read in order in the activity
 	// feed, and only once the diff has had its chance to resurrect rows — a file
 	// that reappeared on this pass is active again and no longer a candidate.
-	s.pruneMissing(ctx)
+	if len(unreadable) == 0 {
+		s.pruneMissing(ctx)
+	} else {
+		slog.Warn("scanner: skipped missing-file cleanup because part of the library was unreadable", "paths", len(unreadable))
+	}
 
 	slog.Info("scan complete",
 		"trigger", trigger,
@@ -679,6 +723,45 @@ func (s *Scanner) scan(ctx context.Context, trigger string, force bool) (*store.
 		"errors", run.Errors,
 	)
 	return run, nil
+}
+
+// rootLooksUnmounted reports whether root is an empty directory that several
+// indexed files should be in, which is what a mountpoint looks like while its
+// share is down.
+func (s *Scanner) rootLooksUnmounted(root string, known map[string]*store.FileSummary) bool {
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) > 0 {
+		return false
+	}
+	n := 0
+	for path := range known {
+		if underAny(path, []string{root}) {
+			if n++; n > 1 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func underAny(path string, dirs []string) bool {
+	for _, d := range dirs {
+		if path == d || strings.HasPrefix(path, strings.TrimSuffix(d, string(os.PathSeparator))+string(os.PathSeparator)) {
+			return true
+		}
+	}
+	return false
+}
+
+// stillVanished re-checks a path the walk did not see against the disk and the
+// row as they are now. During a long scan the file can come back, and an encode
+// or the watcher can move the row to another path.
+func (s *Scanner) stillVanished(ctx context.Context, path string, id int64) bool {
+	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	f, err := s.store.Media.GetByID(ctx, id)
+	return err == nil && f.Path == path && f.Status == store.MediaStatusActive
 }
 
 // queueCandidateNotice hands this scan's inserts to the notifier, which batches
@@ -734,11 +817,22 @@ func (s *Scanner) probeAndStore(
 	}
 	defer s.probe.release()
 
-	result, err := s.probeFunc(ctx, path)
+	probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	result, err := s.probeFunc(probeCtx, path)
+
+	unchanged := existing != nil && existing.SizeBytes == size && existing.Mtime == mtime
+	if err != nil && (ctx.Err() != nil || (unchanged && !existing.ProbeFailed)) {
+		slog.Warn("scanner: probe failed; keeping the last good result", "path", path, "err", err)
+		return "", -1, false
+	}
 
 	fp, ferr := media.Fingerprint(path)
 	if ferr != nil {
 		slog.Warn("scanner: fingerprint error", "path", path, "err", ferr)
+		if unchanged {
+			fp = existing.Fingerprint
+		}
 	}
 
 	var probeErr *string
@@ -756,6 +850,10 @@ func (s *Scanner) probeAndStore(
 		Fingerprint: fp,
 		ProbeError:  probeErr,
 		Status:      store.MediaStatusActive,
+	}
+
+	if info, err := os.Stat(path); err == nil {
+		f.LinkCount = media.LinkCount(info)
 	}
 
 	f.ReplaceKey = s.replaceKeyFor(path, libraryType)
@@ -876,12 +974,7 @@ func (s *Scanner) rescanOne(ctx context.Context, id int64) *store.MediaFile {
 	if statErr != nil {
 		s.checkVanishedFile(ctx, existing.Path)
 	} else {
-		rec := &store.FileSummary{
-			ID:          existing.ID,
-			SizeBytes:   existing.SizeBytes,
-			Mtime:       existing.Mtime,
-			Fingerprint: existing.Fingerprint,
-		}
+		rec := existing.Summary()
 		lt := s.libraryTypeFor(existing.Path)
 		if lt == "" {
 			lt = existing.LibraryType
@@ -969,17 +1062,22 @@ func (s *Scanner) Start(ctx context.Context) {
 func (s *Scanner) handleWatchEvent(ctx context.Context, event fsnotify.Event) {
 	path := event.Name
 
-	// New directory: add recursive watch.
+	// New directory: add recursive watch, and index what it arrived with. A
+	// folder moved in whole raises no events for the files already inside it.
 	if event.Has(fsnotify.Create) {
 		if info, err := os.Stat(path); err == nil && info.IsDir() {
 			if err := s.addDirWatch(path); err != nil {
 				slog.Warn("scanner: add new dir watch", "path", path, "err", err)
 			}
+			s.probeDir(ctx, path)
 			return
 		}
 	}
 
 	if !isMediaFile(path) {
+		if event.Has(fsnotify.Remove) || event.Has(fsnotify.Rename) {
+			s.removeDir(ctx, path)
+		}
 		return
 	}
 
@@ -987,6 +1085,31 @@ func (s *Scanner) handleWatchEvent(ctx context.Context, event fsnotify.Event) {
 		s.debounceRemoveEvent(ctx, path)
 	} else {
 		s.debounceProbeEvent(ctx, path)
+	}
+}
+
+func (s *Scanner) probeDir(ctx context.Context, dir string) {
+	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if !d.IsDir() && isMediaFile(path) {
+			s.debounceProbeEvent(ctx, path)
+		}
+		return nil
+	})
+}
+
+// removeDir queues a vanished-file check for every indexed file below a path
+// that was removed or renamed. A path that was not a directory has none.
+func (s *Scanner) removeDir(ctx context.Context, dir string) {
+	paths, err := s.store.Media.ActivePathsUnder(ctx, dir)
+	if err != nil {
+		slog.Warn("scanner: list files under removed directory", "path", dir, "err", err)
+		return
+	}
+	for _, p := range paths {
+		s.debounceRemoveEvent(ctx, p)
 	}
 }
 
@@ -1031,12 +1154,7 @@ func (s *Scanner) probeSingleFile(ctx context.Context, path string) {
 	existing, _ := s.store.Media.GetByPath(ctx, path)
 	var rec *store.FileSummary
 	if existing != nil {
-		rec = &store.FileSummary{
-			ID:          existing.ID,
-			SizeBytes:   existing.SizeBytes,
-			Mtime:       existing.Mtime,
-			Fingerprint: existing.Fingerprint,
-		}
+		rec = existing.Summary()
 	}
 
 	lt := s.libraryTypeFor(path)
@@ -1079,6 +1197,13 @@ func (s *Scanner) checkVanishedFile(ctx context.Context, path string) {
 		// of marking it missing.
 		s.probeSingleFile(ctx, path)
 		return
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		slog.Warn("scanner: can't tell whether file still exists; leaving it", "path", path, "err", err)
+		return
+	}
+	if !s.rootReadable(path) {
+		slog.Warn("scanner: library folder unavailable; leaving file as it was", "path", path)
+		return
 	}
 
 	f, err := s.store.Media.GetByPath(ctx, path)
@@ -1091,7 +1216,7 @@ func (s *Scanner) checkVanishedFile(ctx context.Context, path string) {
 	if f.Fingerprint != "" {
 		newFile, err := s.store.Media.GetByFingerprintOtherThan(ctx, f.Fingerprint, f.ID)
 		if err == nil {
-			if merr := s.store.Media.RecordMove(ctx, f.ID, newFile.ID, newFile.Path, s.replaceKeyFor(newFile.Path, newFile.LibraryType)); merr != nil {
+			if merr := s.store.Media.RecordMove(ctx, f.ID, newFile.ID, newFile.Path, s.replaceKeyFor(newFile.Path, newFile.LibraryType)); merr != nil && !errors.Is(merr, store.ErrJobInFlight) {
 				slog.Error("scanner: watcher record move", "from", path, "to", newFile.Path, "err", merr)
 			}
 			return
@@ -1129,6 +1254,16 @@ func (s *Scanner) checkVanishedFile(ctx context.Context, path string) {
 	if merr := s.store.Media.MarkMissing(ctx, f.ID, s.replaceKeyFor(path, f.LibraryType)); merr != nil {
 		slog.Error("scanner: watcher mark missing", "path", path, "err", merr)
 	}
+}
+
+func (s *Scanner) rootReadable(path string) bool {
+	for root := range s.roots {
+		if underAny(path, []string{root}) {
+			_, err := os.ReadDir(root)
+			return err == nil
+		}
+	}
+	return true
 }
 
 // libraryTypeFor returns the library type of the root that contains path.

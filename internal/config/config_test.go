@@ -71,6 +71,17 @@ func TestLoad_badDuration(t *testing.T) {
 	}
 }
 
+func TestLoad_scanIntervalMustBePositive(t *testing.T) {
+	for _, v := range []string{"0", "0s", "-1h"} {
+		env := validEnv()
+		env["SCAN_INTERVAL"] = v
+		setEnv(t, env)
+		if _, err := Load(); err == nil {
+			t.Errorf("SCAN_INTERVAL=%q: expected an error", v)
+		}
+	}
+}
+
 func TestLoad_missingRetention(t *testing.T) {
 	tests := []struct {
 		value   string

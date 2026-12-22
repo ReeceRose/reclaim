@@ -59,7 +59,7 @@ export function columnHeaderClass<T, S extends string>(
   );
 }
 
-export function columnCellClass<T, S extends string>(
+export function columnBoxClass<T, S extends string>(
   col: ColumnDef<T, S>,
 ): string {
   return cn(
@@ -67,8 +67,13 @@ export function columnCellClass<T, S extends string>(
     col.width,
     col.breakpoint ? CELL_AT[col.breakpoint] : "block",
     col.align === "right" && "text-right",
-    col.cellClassName,
   );
+}
+
+export function columnCellClass<T, S extends string>(
+  col: ColumnDef<T, S>,
+): string {
+  return cn(columnBoxClass(col), col.cellClassName);
 }
 
 export function columnHint<T, S extends string>(

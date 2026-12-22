@@ -44,6 +44,9 @@ type MediaFile struct {
 	EpisodeNumber     *int
 	ParsedReleaseDate *string
 	ReleaseDate       *string
+	// LinkCount is the file's hard link count at the last scan. Above 1, another
+	// name still holds the original bytes, so re-encoding frees nothing.
+	LinkCount int64
 }
 
 func (f *MediaFile) StampReleaseIdentity(tvRoot, moviesRoot string) {
@@ -102,14 +105,14 @@ func (m *Media) Insert(ctx context.Context, f *MediaFile) (int64, error) {
 			bitrate_kbps, audio_codec, audio_channels, container_format,
 			is_efficient_codec, predicted_savings_bytes, oversize_ratio, last_probed_at, probe_error, status,
 			series_title, season_number, replace_key, first_seen_at,
-			metadata_key, episode_number, parsed_release_date
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			metadata_key, episode_number, parsed_release_date, link_count
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		f.Path, f.LibraryType, f.SizeBytes, f.Mtime, f.Fingerprint,
 		f.VideoCodec, f.VideoCodecProfile, f.Width, f.Height, f.DurationSeconds,
 		f.BitrateKbps, f.AudioCodec, f.AudioChannels, f.ContainerFormat,
 		btoi(f.IsEfficientCodec), f.PredictedSavingsBytes, f.OversizeRatio, f.LastProbedAt, f.ProbeError, f.Status,
 		f.SeriesTitle, f.SeasonNumber, f.ReplaceKey, time.Now().Unix(),
-		f.MetadataKey, f.EpisodeNumber, f.ParsedReleaseDate,
+		f.MetadataKey, f.EpisodeNumber, f.ParsedReleaseDate, max(f.LinkCount, 1),
 	)
 	if err != nil {
 		return 0, err
@@ -157,7 +160,7 @@ func (m *Media) UpdateProbe(ctx context.Context, f *MediaFile) error {
 			oversize_ratio = ?, last_probed_at = ?, probe_error = ?, status = ?,
 			missing_since = CASE WHEN ? = 'missing' THEN COALESCE(missing_since, ?) END,
 			series_title = ?, season_number = ?, replace_key = ?,
-			metadata_key = ?, episode_number = ?, parsed_release_date = ?
+			metadata_key = ?, episode_number = ?, parsed_release_date = ?, link_count = ?
 		WHERE id = ?`,
 		f.SizeBytes, f.Mtime, f.Fingerprint,
 		f.VideoCodec, f.VideoCodecProfile, f.Width, f.Height,
@@ -166,7 +169,7 @@ func (m *Media) UpdateProbe(ctx context.Context, f *MediaFile) error {
 		f.OversizeRatio, f.LastProbedAt, f.ProbeError, f.Status,
 		f.Status, time.Now().Unix(),
 		f.SeriesTitle, f.SeasonNumber, f.ReplaceKey,
-		f.MetadataKey, f.EpisodeNumber, f.ParsedReleaseDate, f.ID,
+		f.MetadataKey, f.EpisodeNumber, f.ParsedReleaseDate, max(f.LinkCount, 1), f.ID,
 	); err != nil {
 		return err
 	}
@@ -316,12 +319,38 @@ type FileSummary struct {
 	SizeBytes   int64
 	Mtime       int64
 	Fingerprint string
+	ProbeFailed bool
+	LinkCount   int64
+}
+
+func (f *MediaFile) Summary() *FileSummary {
+	return &FileSummary{
+		ID:          f.ID,
+		SizeBytes:   f.SizeBytes,
+		Mtime:       f.Mtime,
+		Fingerprint: f.Fingerprint,
+		ProbeFailed: f.ProbeError != nil,
+		LinkCount:   f.LinkCount,
+	}
+}
+
+func (m *Media) SetLinkCount(ctx context.Context, id, links int64) error {
+	_, err := m.w.ExecContext(ctx, "UPDATE media_files SET link_count = ? WHERE id = ?", links, id)
+	return err
+}
+
+func (m *Media) ActivePathsUnder(ctx context.Context, dir string) ([]string, error) {
+	prefix := strings.TrimSuffix(dir, "/")
+	return m.paths(ctx,
+		"SELECT path FROM media_files WHERE status = 'active' AND path > ? AND path < ?",
+		prefix+"/", prefix+"0",
+	)
 }
 
 // ActiveFileSummaries returns a path→FileSummary map for all active files.
 func (m *Media) ActiveFileSummaries(ctx context.Context) (map[string]*FileSummary, error) {
 	rows, err := m.r.QueryContext(ctx,
-		"SELECT id, path, size_bytes, mtime, fingerprint FROM media_files WHERE status = 'active'",
+		"SELECT id, path, size_bytes, mtime, fingerprint, probe_error IS NOT NULL, link_count FROM media_files WHERE status = 'active'",
 	)
 	if err != nil {
 		return nil, err
@@ -332,7 +361,7 @@ func (m *Media) ActiveFileSummaries(ctx context.Context) (map[string]*FileSummar
 	for rows.Next() {
 		var path string
 		var s FileSummary
-		if err := rows.Scan(&s.ID, &path, &s.SizeBytes, &s.Mtime, &s.Fingerprint); err != nil {
+		if err := rows.Scan(&s.ID, &path, &s.SizeBytes, &s.Mtime, &s.Fingerprint, &s.ProbeFailed, &s.LinkCount); err != nil {
 			return nil, err
 		}
 		out[path] = &s
@@ -340,11 +369,15 @@ func (m *Media) ActiveFileSummaries(ctx context.Context) (map[string]*FileSummar
 	return out, rows.Err()
 }
 
-// ActivePaths returns filesystem paths for all active media rows.
-func (m *Media) ActivePaths(ctx context.Context) ([]string, error) {
-	rows, err := m.r.QueryContext(ctx,
-		"SELECT path FROM media_files WHERE status = 'active'",
-	)
+// AllPaths returns filesystem paths for every media row, missing ones included:
+// a swap interrupted between its two renames leaves a backup beside a path a
+// scan may since have marked missing.
+func (m *Media) AllPaths(ctx context.Context) ([]string, error) {
+	return m.paths(ctx, "SELECT path FROM media_files")
+}
+
+func (m *Media) paths(ctx context.Context, q string, args ...any) ([]string, error) {
+	rows, err := m.r.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -387,11 +420,12 @@ func (m *Media) FindSuperseder(ctx context.Context, oldPath string, excludeID in
 		return nil, ErrNotFound
 	}
 
-	// LIKE narrows to the same directory and stem prefix using the path index;
-	// the exact stem equality is enforced in Go below.
+	// The range narrows to the same directory and stem prefix using the path
+	// index ('/' is the byte after '.'); the exact stem is enforced in Go below.
+	prefix := filepath.Join(dir, stem)
 	rows, err := m.r.QueryContext(ctx,
-		mediaQ+` WHERE id != ? AND status = 'active' AND path LIKE ? ESCAPE '\'`,
-		excludeID, likePrefix(filepath.Join(dir, stem)+"."),
+		mediaQ+` WHERE id != ? AND status = 'active' AND path >= ? AND path < ?`,
+		excludeID, prefix+".", prefix+"/",
 	)
 	if err != nil {
 		return nil, err
@@ -408,7 +442,7 @@ func (m *Media) FindSuperseder(ctx context.Context, oldPath string, excludeID in
 			continue
 		}
 		b := filepath.Base(f.Path)
-		if !strings.EqualFold(strings.TrimSuffix(b, filepath.Ext(b)), stem) {
+		if strings.TrimSuffix(b, filepath.Ext(b)) != stem {
 			continue
 		}
 		if match != nil {
@@ -583,6 +617,9 @@ func (m *Media) oneByReplaceKey(ctx context.Context, q string, args ...any) (*Me
 // held the correct one is the duplicate being deleted here. Leaving it stale
 // would outlast the move indefinitely — a rename changes neither size nor
 // mtime, so nothing re-probes the file and nothing else would ever correct it.
+//
+// mergeID's own jobs move to keepID, which drops a queued duplicate if keepID
+// already has a live job. Returns ErrJobInFlight while mergeID is encoding.
 func (m *Media) RecordMove(ctx context.Context, keepID, mergeID int64, newPath, replaceKey string) error {
 	tx, err := m.w.BeginTx(ctx, nil)
 	if err != nil {
@@ -611,6 +648,34 @@ func (m *Media) RecordMove(ctx context.Context, keepID, mergeID int64, newPath, 
 			)
 		WHERE id = ? AND EXISTS (SELECT 1 FROM media_files WHERE id = ?)`,
 		mergeID, keepID, mergeID,
+	); err != nil {
+		return err
+	}
+
+	var liveMerge, liveKeep int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT
+			COALESCE(SUM(media_file_id = ? AND status IN ('running', 'verifying')), 0),
+			COALESCE(SUM(media_file_id = ? AND status IN ('queued', 'running', 'verifying')), 0)
+		FROM transcode_jobs WHERE media_file_id IN (?, ?)`,
+		mergeID, keepID, mergeID, keepID,
+	).Scan(&liveMerge, &liveKeep); err != nil {
+		return err
+	}
+	if liveMerge > 0 {
+		return ErrJobInFlight
+	}
+	if liveKeep > 0 {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE transcode_jobs SET status = 'cancelled', completed_at = ?
+			WHERE media_file_id = ? AND status = 'queued'`,
+			time.Now().Unix(), mergeID,
+		); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx,
+		"UPDATE transcode_jobs SET media_file_id = ? WHERE media_file_id = ?", keepID, mergeID,
 	); err != nil {
 		return err
 	}
@@ -696,7 +761,7 @@ func (m *Media) ReplaceWithEncodedTx(ctx context.Context, tx *sql.Tx, id int64, 
 			size_bytes = ?, fingerprint = ?, video_codec = ?,
 			is_efficient_codec = ?, predicted_savings_bytes = 0, oversize_ratio = ?,
 			mtime = ?, last_probed_at = ?, probe_error = NULL, status = ?,
-			missing_since = NULL
+			missing_since = NULL, link_count = 1
 		WHERE id = ?`,
 		newPath, media.RemuxFormatName, newPath,
 		newSize, newFingerprint, codec, btoi(media.IsEfficientCodec(&codec)), oversize,
@@ -768,9 +833,9 @@ func (m *Media) UpdatePredictedSavingsByCodec(ctx context.Context, codec string,
 func loadStatRow(ctx context.Context, q ctxRowQuerier, id int64) (*MediaFile, error) {
 	f := &MediaFile{ID: id}
 	err := q.QueryRowContext(ctx,
-		"SELECT size_bytes, predicted_savings_bytes, video_codec, height, library_type, status FROM media_files WHERE id = ?",
+		"SELECT size_bytes, predicted_savings_bytes, video_codec, width, height, library_type, status FROM media_files WHERE id = ?",
 		id,
-	).Scan(&f.SizeBytes, &f.PredictedSavingsBytes, &f.VideoCodec, &f.Height, &f.LibraryType, &f.Status)
+	).Scan(&f.SizeBytes, &f.PredictedSavingsBytes, &f.VideoCodec, &f.Width, &f.Height, &f.LibraryType, &f.Status)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -787,7 +852,7 @@ const mediaQ = `
 		is_efficient_codec, predicted_savings_bytes, oversize_ratio, last_probed_at, probe_error, status,
 		series_title, season_number, replace_key,
 		metadata_key, episode_number, parsed_release_date,
-		` + releaseDateSQL + ` AS release_date
+		` + releaseDateSQL + ` AS release_date, link_count
 	FROM media_files`
 
 func scanMedia(s rowScanner) (*MediaFile, error) {
@@ -800,7 +865,7 @@ func scanMedia(s rowScanner) (*MediaFile, error) {
 		&f.BitrateKbps, &f.AudioCodec, &f.AudioChannels, &f.ContainerFormat,
 		&isHEVC, &f.PredictedSavingsBytes, &f.OversizeRatio, &f.LastProbedAt, &f.ProbeError, &f.Status,
 		&f.SeriesTitle, &f.SeasonNumber, &f.ReplaceKey,
-		&metadataKey, &f.EpisodeNumber, &f.ParsedReleaseDate, &f.ReleaseDate,
+		&metadataKey, &f.EpisodeNumber, &f.ParsedReleaseDate, &f.ReleaseDate, &f.LinkCount,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound

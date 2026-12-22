@@ -224,6 +224,7 @@ export function HistoryToolbar({
           options={[
             { value: HISTORY_STATUS.COMPLETED, label: "Completed" },
             { value: HISTORY_STATUS.FAILED, label: "Failed" },
+            { value: HISTORY_STATUS.SKIPPED, label: "No savings" },
           ]}
           onChange={onStatusChange}
           className="min-w-32"

@@ -17,6 +17,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type { MissingFilesSummary } from "@/lib/api";
+import { durationChoice } from "@/lib/duration-options";
 import { formatBytes, formatInt, relativeTime } from "@/lib/format";
 import { LabelWithHelp } from "./help-tip";
 
@@ -38,18 +39,6 @@ export const LOOKBACK_OPTIONS = [
   { value: "8760h0m0s", label: "1 year" },
 ];
 
-// The backend renders durations via Go's Duration.String(), so "720h0m0s" comes
-// back for a value sent as "720h". Anything unrecognised (a hand-set env var
-// like MISSING_RETENTION=100h) falls back to the zero option so the select
-// stays valid.
-function normalizeDuration(
-  value: string | undefined,
-  options: { value: string }[],
-): string {
-  if (!value || value === "0" || value === "0s") return "0";
-  return options.some((o) => o.value === value) ? value : "0";
-}
-
 export function LibraryPanel({
   retention,
   onRetentionChange,
@@ -69,8 +58,8 @@ export function LibraryPanel({
 }) {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const count = missing?.count ?? 0;
-  const selected = normalizeDuration(retention, RETENTION_OPTIONS);
-  const lookback = normalizeDuration(replaceLookback, LOOKBACK_OPTIONS);
+  const retentionChoice = durationChoice(retention, RETENTION_OPTIONS);
+  const lookbackChoice = durationChoice(replaceLookback, LOOKBACK_OPTIONS);
 
   return (
     <div
@@ -84,6 +73,7 @@ export function LibraryPanel({
       <div className="mb-4">
         <LabelWithHelp
           label="Remove missing files after"
+          htmlFor="settings-retention"
           help={
             <>
               A file that disappears from disk is kept as a{" "}
@@ -95,12 +85,12 @@ export function LibraryPanel({
             </>
           }
         />
-        <Select value={selected} onValueChange={onRetentionChange}>
-          <SelectTrigger className="w-40">
+        <Select value={retentionChoice.value} onValueChange={onRetentionChange}>
+          <SelectTrigger id="settings-retention" className="w-40">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {RETENTION_OPTIONS.map((o) => (
+            {retentionChoice.options.map((o) => (
               <SelectItem key={o.value} value={o.value}>
                 {o.label}
               </SelectItem>
@@ -108,7 +98,7 @@ export function LibraryPanel({
           </SelectContent>
         </Select>
         <p className="text-xs text-muted-dim mt-1.5">
-          {selected === "0"
+          {retentionChoice.value === "0"
             ? "Missing files are kept indefinitely."
             : "Cleanup runs after each library scan."}
         </p>
@@ -117,6 +107,7 @@ export function LibraryPanel({
       <div className="mb-4">
         <LabelWithHelp
           label="Match redownloads within"
+          htmlFor="settings-lookback"
           help={
             <>
               When a file is indexed that is another copy of something already
@@ -134,12 +125,15 @@ export function LibraryPanel({
             </>
           }
         />
-        <Select value={lookback} onValueChange={onReplaceLookbackChange}>
-          <SelectTrigger className="w-40">
+        <Select
+          value={lookbackChoice.value}
+          onValueChange={onReplaceLookbackChange}
+        >
+          <SelectTrigger id="settings-lookback" className="w-40">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {LOOKBACK_OPTIONS.map((o) => (
+            {lookbackChoice.options.map((o) => (
               <SelectItem key={o.value} value={o.value}>
                 {o.label}
               </SelectItem>
@@ -147,7 +141,7 @@ export function LibraryPanel({
           </SelectContent>
         </Select>
         <p className="text-xs text-muted-dim mt-1.5">
-          {lookback === "0"
+          {lookbackChoice.value === "0"
             ? "Replacements are not tracked; a deleted file just goes missing."
             : "Matched pairs show up on Insights and in the activity feed."}
         </p>

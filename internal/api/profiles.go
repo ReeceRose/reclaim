@@ -136,7 +136,7 @@ func (s *Server) handleUpdateProfile(c *echo.Context) error {
 	if !s.encoderAvailable(enc.Codec) {
 		return badRequest(c, encoderUnavailableMsg(enc))
 	}
-	if _, err := s.store.Profiles.GetByID(c.Request().Context(), id); errors.Is(err, store.ErrNotFound) {
+	if existing, err := s.store.Profiles.GetByID(c.Request().Context(), id); errors.Is(err, store.ErrNotFound) || (err == nil && existing.Deleted) {
 		return c.JSON(http.StatusNotFound, errorBody("profile not found"))
 	} else if err != nil {
 		return serverError(c, err)

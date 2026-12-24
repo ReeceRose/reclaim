@@ -5,6 +5,37 @@ source of truth: `scripts/release.sh` writes each entry here, commits it, tags t
 commit, and publishes the same text as the GitHub Release. The running binary embeds
 this file, so the in-app release notes always match the build you are on.
 
+## v0.0.57 — 2026-12-24
+
+Safer encodes and scans, plus faster ways to fill and manage the queue.
+
+### What's Changed
+
+#### Features
+- Queue a whole season, a whole show, or everything matching your current filters.
+- Encodes that come out no smaller than the source are discarded and marked "skipped", and your original is kept.
+- Send failed encodes to your webhook (off by default).
+- See a warning before queueing hard-linked files or files whose container will change.
+
+#### Fixes
+- Files under an unmounted or unreadable folder are no longer marked missing.
+- Folders moved into the library whole are now indexed, and failed probes are retried.
+- A file that changes during its encode is no longer overwritten.
+- Shutting down cleanly mid-encode requeues the job instead of failing it.
+- HEVC in MP4, M4V and MOV files now plays on Apple devices.
+- Corrected Insights totals and daily groupings.
+
+#### Improvements
+- Failed jobs explain what went wrong in plain language.
+- Deleting a profile keeps the history of jobs that used it.
+- Changing your credentials signs out all other sessions, and login rate limiting is harder to bypass.
+- Better mobile navigation and accessibility.
+- The container accepts any numeric `PUID`/`PGID`.
+
+### Docker
+
+`docker pull ghcr.io/ReeceRose/reclaim:0.0.57`
+
 ## v0.0.56 — 2026-12-14
 
 A small polish release for the Queue page header.
